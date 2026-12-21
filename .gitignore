@@ -1,0 +1,35 @@
+# Sensitive local data - NEVER commit
+/data/
+.env
+.env.*
+.vault.key
+*.vault.key
+*.vault
+*.enc
+*.key
+*.log
+*.tmp
+accounts.json
+proxies.json
+settings.json
+rms/
+
+# Game runtime binaries & sprite assets (~200MB) - shipped in Release ZIP only
+/game/
+/client/assets/
+/release/
+
+# Build outputs (.NET 10 / Rust / Go)
+/client/dist/
+/client/publish/
+/client/src/bin/
+/client/src/obj/
+/swarm-rs/target/
+*.exe
+*.exe~
+*.zip
+*.syso
+*.pdb
+.vs/
+*.user
+*.suo

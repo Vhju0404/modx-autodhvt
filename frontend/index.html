@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MOD X · H TEAM — Auto Đại Hội Võ Thuật (ĐHVT)</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge">MX</div>
+        <div>
+          <div class="brand-title">MOD X · H TEAM — Auto Đại Hội Võ Thuật <span id="appVersion" class="ver-pill">v1.0.0</span></div>
+          <div class="brand-sub">Map 52 → Đấu trường [51] · 5 Giải cố định · Acc Đánh / Acc Kẹp · Tự xong NV 20 · C# .NET 10 &amp; Rust IOCP ~1MB/tab</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <div class="top-ctrl" title="Số luồng (tab) chạy song song tối đa (1–2000)">
+          <span>🚀 Luồng</span>
+          <input id="topbarMaxTabs" type="number" min="1" max="2000" value="20" />
+        </div>
+        <div class="top-ctrl" title="Đổi nhanh kích thước cửa sổ C# (áp dụng ngay cho mọi tab đang mở)">
+          <span>📐 Size</span>
+          <select id="topbarWinSize">
+            <option value="180x120">180×120 (Siêu nhỏ)</option>
+            <option value="220x150">220×150 (Rất nhỏ)</option>
+            <option value="260x175">260×175 (Nhỏ)</option>
+            <option value="300x200">300×200 (Gọn)</option>
+            <option value="380x240" selected>380×240 (Chuẩn)</option>
+            <option value="480x300">480×300 (Vừa)</option>
+            <option value="640x400">640×400 (Rộng)</option>
+            <option value="800x480">800×480 (To)</option>
+          </select>
+        </div>
+        <button id="btnBatchHidden" class="btn btn-primary">⚡ Chạy Ẩn (Rust)</button>
+        <button id="btnBatchVisible" class="btn btn-cyan">🖥 Chạy Hiện (C#)</button>
+        <button id="btnBatchStop" class="btn btn-warn" style="display:none">⏸ Dừng Batch</button>
+        <button id="btnStopAll" class="btn btn-danger">■ Dừng Hết</button>
+        <button id="btnArrange" class="btn btn-ghost">⊞ Xếp Tab</button>
+        <button id="btnPrivacy" class="btn btn-ghost">👁 Che Tên</button>
+      </div>
+    </header>
+
+    <section class="stats-bar">
+      <div class="stat-card"><span class="stat-k">Tài khoản</span><b id="stTotal">0</b></div>
+      <div class="stat-card"><span class="stat-k">Đánh / Kẹp</span><b id="stRoles" class="c-cyan">0 / 0</b></div>
+      <div class="stat-card"><span class="stat-k">Đang chạy</span><b id="stRun" class="c-cyan">0</b></div>
+      <div class="stat-card"><span class="stat-k">Đã ghi danh</span><b id="stReg" class="c-amber">0</b></div>
+      <div class="stat-card"><span class="stat-k">Trên đài [51]</span><b id="stRing" class="c-green">0</b></div>
+      <div class="stat-card"><span class="stat-k">Thắng / Thua</span><b id="stWL" class="c-green">0 / 0</b></div>
+      <div class="stat-card"><span class="stat-k">Xong / Dừng</span><b id="stDone" class="c-green">0</b></div>
+      <div class="stat-card"><span class="stat-k">Rust Swarm</span><b id="stSwarm">Tắt</b></div>
+    </section>
+
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="accounts">🥊 Tài Khoản &amp; Lịch ĐHVT</button>
+      <button class="tab-btn" data-tab="history">📜 Lịch Sử &amp; Nhật Ký</button>
+      <button class="tab-btn" data-tab="proxies">🌐 Proxy &amp; Máy Chủ</button>
+      <button class="tab-btn" data-tab="settings">⚙ Cài Đặt &amp; Tối Ưu</button>
+    </nav>
+
+    <main class="content">
+      <!-- TAB 1: ACCOUNTS + DHVT CONTROL -->
+      <section id="tab-accounts" class="tab-pane active">
+        <div class="card code-panel">
+          <div class="card-head">
+            <div>
+              <h3>🥊 Điều Khiển Giải ĐHVT &amp; Đồng Hồ Lên Đài</h3>
+              <p class="hint" id="schedBanner">Đang tải lịch Đại Hội Võ Thuật...</p>
+            </div>
+            <div class="row-gap">
+              <span id="schedClockBadge" class="pill pill-cyan" style="font-size:13px;padding:6px 12px">--:--</span>
+              <button id="btnSaveDhvtQuick" class="btn btn-primary">💾 Lưu &amp; Đồng Bộ ĐHVT</button>
+            </div>
+          </div>
+
+          <div class="settings-grid" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr));margin-top:8px">
+            <label>Giải ĐHVT (Đăng ký HH:00–HH:24 · Lên đài HH:30)
+              <select id="qTournamentType">
+                <option value="0">Nhi đồng (8h, 14h, 18h)</option>
+                <option value="1">Siêu cấp 1 (9h, 13h, 19h)</option>
+                <option value="2">Siêu cấp 2 (10h, 15h, 20h)</option>
+                <option value="3">Siêu cấp 3 (11h, 16h, 21h)</option>
+                <option value="4">Ngoại hạng (12h, 17h, 22h, 23h · NV 20)</option>
+              </select>
+            </label>
+            <label>Hành vi khi thua 1 khung giờ
+              <select id="qAfterLoss">
+                <option value="next_slot">Chờ khung giờ kế tiếp đăng ký lại (treo 24/7)</option>
+                <option value="stop">Thua là dừng hẳn acc</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="check-row" style="margin-top:8px">
+            <label class="chk"><input id="qStopTask20" type="checkbox" /> Tự dừng khi hoàn tất NV 20.1 ĐHVT</label>
+            <label class="chk"><input id="qGoMap52Early" type="checkbox" /> Đi sẵn ra Map 52 đứng cạnh NPC 23 chờ giờ</label>
+            <label class="chk"><input id="qAutoEatBean" type="checkbox" /> Tự ăn đậu thần khi tụt HP/MP</label>
+          </div>
+
+          <div style="margin-top:8px">
+            <div class="mini-label">Chiêu hỗ trợ Acc Đánh sử dụng trên đài (tích chọn):</div>
+            <div id="supportSkillChips" class="check-row" style="margin-top:4px;gap:12px">
+              <label class="chk"><input type="checkbox" class="sk-chk" value="6" /> TDHS (6)</label>
+              <label class="chk"><input type="checkbox" class="sk-chk" value="8" /> TTNL (8)</label>
+              <label class="chk"><input type="checkbox" class="sk-chk" value="12" /> Đẻ trứng (12)</label>
+              <label class="chk"><input type="checkbox" class="sk-chk" value="13" /> Biến khỉ (13)</label>
+              <label class="chk"><input type="checkbox" class="sk-chk" value="19" /> Khiên NL (19)</label>
+              <label class="chk"><input type="checkbox" class="sk-chk" value="20" /> DCTT (20)</label>
+              <label class="chk"><input type="checkbox" class="sk-chk" value="21" /> Huýt sáo (21)</label>
+              <label class="chk"><input type="checkbox" class="sk-chk" value="22" /> Thôi miên (22)</label>
+              <label class="chk"><input type="checkbox" class="sk-chk" value="23" /> Trói (23)</label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card flex-fill">
+          <div class="toolbar">
+            <div class="row-gap">
+              <button id="btnAddAcc" class="btn btn-primary">+ Thêm Acc</button>
+              <button id="btnImportAcc" class="btn btn-ghost">📥 Nhập Hàng Loạt</button>
+              <button id="btnSetFighter" class="btn btn-ghost">⚔️ Đặt Acc Đánh</button>
+              <button id="btnSetFeeder" class="btn btn-ghost">🛡️ Đặt Acc Kẹp</button>
+              <button id="btnStartSelHidden" class="btn btn-ghost">⚡ Chạy Ẩn Đã Chọn</button>
+              <button id="btnStartSelVisible" class="btn btn-ghost">🖥 Chạy Hiện Đã Chọn</button>
+              <button id="btnStopSel" class="btn btn-ghost">⏹ Dừng Đã Chọn</button>
+              <button id="btnResetSel" class="btn btn-ghost">↺ Reset Tiến Độ</button>
+              <button id="btnDeleteSel" class="btn btn-danger-soft">✕ Xóa Đã Chọn</button>
+            </div>
+            <div class="row-gap">
+              <select id="filterServer"><option value="">Tất cả Server</option></select>
+              <select id="filterRole">
+                <option value="">Tất cả vai trò</option>
+                <option value="fighter">⚔️ Acc Đánh</option>
+                <option value="feeder">🛡️ Acc Kẹp</option>
+              </select>
+              <select id="filterStatus">
+                <option value="">Tất cả trạng thái</option>
+                <option value="running">Đang chạy</option>
+                <option value="ring">Đang trên đài</option>
+                <option value="done">Đã xong / Dừng</option>
+              </select>
+              <input id="filterSearch" type="text" placeholder="Tìm tài khoản / nhân vật..." />
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:32px"><input type="checkbox" id="chkAll" /></th>
+                  <th>Tài khoản / Nhân vật</th>
+                  <th>Server / Vai</th>
+                  <th>SM &amp; Mốc NV</th>
+                  <th>Map &amp; Trạng thái FSM</th>
+                  <th>Thành tích ĐHVT</th>
+                  <th>Proxy / RAM</th>
+                  <th style="width:160px">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="accTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: HISTORY & LOGS -->
+      <section id="tab-history" class="tab-pane">
+        <div class="split-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>📜 Lịch Sử Thi Đấu ĐHVT</h3>
+              <div class="row-gap">
+                <select id="histStatusFilter">
+                  <option value="">Tất cả sự kiện</option>
+                  <option value="registered">Đã ghi danh</option>
+                  <option value="ring_enter">Lên đài</option>
+                  <option value="round_win">Thắng vòng</option>
+                  <option value="round_loss">Thua vòng</option>
+                  <option value="champion">Vô địch</option>
+                  <option value="task20_done">Xong NV 20</option>
+                  <option value="register_failed">Lỗi ghi danh</option>
+                </select>
+                <a class="btn btn-ghost" href="/api/history/export.csv" download>⬇ Xuất CSV</a>
+                <button id="btnClearHistory" class="btn btn-danger-soft">Xóa Lịch Sử</button>
+              </div>
+            </div>
+            <div class="table-wrap tall">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Giờ</th><th>SV</th><th>Tài khoản</th><th>Giải</th><th>Loại</th><th>Chi tiết</th></tr>
+                </thead>
+                <tbody id="histTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>📟 Nhật Ký Hệ Thống</h3>
+              <button id="btnClearLogs" class="btn btn-ghost">Xóa Log</button>
+            </div>
+            <div id="logList" class="log-box"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: PROXIES & SERVERS -->
+      <section id="tab-proxies" class="tab-pane">
+        <div class="split-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>🌐 Quản Lý Proxy (Fail-Closed HTTP / SOCKS5 · Tự Xoay Sticky)</h3>
+            </div>
+            <div class="form-row">
+              <div style="display:flex;gap:8px;align-items:flex-start;">
+                <textarea id="proxyImportText" rows="3" style="flex:1" placeholder="Dán mỗi dòng 1 proxy — nhận đủ định dạng: ip:port | ip:port:user:pass | user:pass@ip:port | http://... | socks5://..."></textarea>
+                <div style="display:flex;flex-direction:column;gap:6px;width:165px;">
+                  <select id="proxyDefaultType">
+                    <option value="http">Mặc định HTTP</option>
+                    <option value="socks5">Mặc định SOCKS5</option>
+                  </select>
+                  <button id="btnImportProxies" class="btn btn-primary">+ Nhập Proxy</button>
+                </div>
+              </div>
+              <div class="toolbar" style="margin:10px 0 8px">
+                <div id="proxyStats" class="row-gap" style="font-size:12px"></div>
+                <div class="row-gap">
+                  <button id="btnCheckProxies" class="btn btn-cyan">⚡ Check Live (16 luồng)</button>
+                  <input id="maxAccPerProxy" type="number" min="1" max="50" value="5" style="width:68px" title="Số acc / 1 IP proxy" />
+                  <button id="btnAssignProxies" class="btn btn-primary">↻ Chia Đều</button>
+                  <button id="btnDelDieProxies" class="btn btn-danger-soft">🗑 Xóa Die</button>
+                </div>
+              </div>
+            </div>
+            <div class="table-wrap med">
+              <table class="data-table">
+                <thead><tr><th style="width:36px">#</th><th>Loại</th><th>Host : Port</th><th>Username</th><th>Trạng thái</th><th>Ping</th><th style="width:46px">Xóa</th></tr></thead>
+                <tbody id="proxyTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>🛰 Danh Sách Máy Chủ</h3>
+            </div>
+            <div class="form-grid-4">
+              <input id="svId" placeholder="Mã (vd: custom1)" />
+              <input id="svName" placeholder="Tên hiển thị" />
+              <input id="svHost" placeholder="Host / IP" />
+              <input id="svPort" type="number" value="14445" placeholder="Port" />
+            </div>
+            <div style="margin:8px 0 12px"><button id="btnSaveServer" class="btn btn-primary">+ Thêm / Cập Nhật Server</button></div>
+            <div class="table-wrap med">
+              <table class="data-table">
+                <thead><tr><th>ID</th><th>Tên</th><th>Host:Port</th></tr></thead>
+                <tbody id="serverTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SETTINGS -->
+      <section id="tab-settings" class="tab-pane">
+        <div class="card">
+          <div class="card-head">
+            <h3>⚙ Cài Đặt Tối Ưu VPS, Khung Giờ &amp; Captcha</h3>
+            <button id="btnSaveSettings" class="btn btn-primary">💾 Lưu Cài Đặt</button>
+          </div>
+          <div class="settings-grid">
+            <label>Số tab chạy song song tối đa (MaxTabs)<input id="setMaxTabs" type="number" min="1" max="2000" /></label>
+            <label>Số acc / 1 IP Proxy (mặc định 5)<input id="setMaxAccPerProxy" type="number" min="1" max="50" /></label>
+            <label>Giãn cách mở acc (StaggerMs)<input id="setStaggerMs" type="number" min="200" max="15000" /></label>
+            <label>Check kẹt không phản hồi (giây)<input id="setCheckLag" type="number" min="15" max="300" /></label>
+            <label>Tốc độ game (1.0 - 4.0)<input id="setGameSpeed" type="number" step="0.1" min="1" max="4" /></label>
+            <label>Tốc độ chạy nhân vật (4 - 15)<input id="setCharSpeed" type="number" min="4" max="15" /></label>
+            <label>Chế độ EcoRender (C#)
+              <select id="setEcoMode">
+                <option value="maponly">MapOnly (Nhẹ, giữ nền map)</option>
+                <option value="lite">Lite</option>
+                <option value="full">Full (Đầy đủ)</option>
+                <option value="blackout">Blackout (Màn đen siêu nhẹ)</option>
+              </select>
+            </label>
+            <label>Giới hạn FPS (C#)<input id="setFps" type="number" min="8" max="60" /></label>
+            <label>Rộng cửa sổ game (px)<input id="setWinW" type="number" min="160" max="1920" /></label>
+            <label>Cao cửa sổ game (px)<input id="setWinH" type="number" min="120" max="1080" /></label>
+            <label>Giờ bắt đầu khung chạy (0–23)<input id="setWinStartH" type="number" min="0" max="23" /></label>
+            <label>Phút bắt đầu (0–59)<input id="setWinStartM" type="number" min="0" max="59" /></label>
+            <label>Giờ kết thúc khung chạy (0–23)<input id="setWinEndH" type="number" min="0" max="23" /></label>
+            <label>Phút kết thúc (0–59)<input id="setWinEndM" type="number" min="0" max="59" /></label>
+          </div>
+          <div class="check-row">
+            <label class="chk"><input id="setTimeWindow" type="checkbox" /> Bật giới hạn khung giờ hoạt động trong ngày</label>
+            <label class="chk"><input id="setAutoStop" type="checkbox" /> Tự tắt acc khi xong NV 20 / dừng sau thua</label>
+            <label class="chk"><input id="setAutoArrange" type="checkbox" /> Tự xếp lưới cửa sổ khi chạy Hiện (C#)</label>
+            <label class="chk"><input id="setBlackScreen" type="checkbox" /> Bật màn hình đen khi chạy Hiện</label>
+            <label class="chk"><input id="setHeadlessDefault" type="checkbox" /> Mặc định chạy Ẩn Rust IOCP (~1MB/tab)</label>
+            <label class="chk"><input id="setAutoRotateProxy" type="checkbox" /> Tự xoay proxy LIVE khi DIE (Sticky tự cấp session riêng)</label>
+          </div>
+
+          <hr class="sep" />
+          <div class="split-2">
+            <div>
+              <div class="card-head" style="margin-bottom:6px">
+                <h4>🔑 Tự Động Giải Captcha (antibug.online)</h4>
+                <span id="setCaptchaStatus" class="cap-status"></span>
+              </div>
+              <label class="chk" style="margin:6px 0"><input id="setCaptchaAuto" type="checkbox" /> Bật tự giải Captcha (dùng chung mọi tab)</label>
+              <label>API Key Captcha (<code>ab_...</code>)<input id="setCaptchaKey" type="text" placeholder="Dán API Key Captcha (ab_...)" autocomplete="off" /></label>
+              <label>API URL tùy chỉnh (để trống = mặc định antibug.online)<input id="setCaptchaUrl" type="text" placeholder="https://antibug.online/api/solve-text" autocomplete="off" /></label>
+              <button id="btnCheckCaptcha" class="btn btn-cyan" style="margin-top:8px">🔍 Kiểm Tra Key Captcha</button>
+            </div>
+            <div>
+              <h4>📨 Thông Báo Telegram (Khi xong Batch)</h4>
+              <label class="chk" style="margin:6px 0"><input id="setTgEnabled" type="checkbox" /> Bật thông báo Telegram</label>
+              <label>Bot Token<input id="setTgToken" type="text" placeholder="123456:ABC..." /></label>
+              <label>Chat ID<input id="setTgChat" type="text" placeholder="-100..." /></label>
+              <button id="btnTestTg" class="btn btn-ghost" style="margin-top:8px">📨 Gửi Tin Nhắn Test</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: ADD / EDIT ACCOUNT -->
+  <div id="modalAcc" class="modal hidden">
+    <div class="modal-box">
+      <h3 id="modalAccTitle">Thêm Tài Khoản</h3>
+      <input type="hidden" id="mAccId" />
+      <label>Tài khoản (Email / SĐT)<input id="mAccUser" type="text" /></label>
+      <label>Mật khẩu (để trống nếu giữ nguyên khi sửa)<input id="mAccPass" type="password" /></label>
+      <label>Máy chủ<select id="mAccServer"></select></label>
+      <label>Vai trò ĐHVT
+        <select id="mAccRole">
+          <option value="fighter">⚔️ Acc Đánh (dùng skill &amp; hạ đối thủ)</option>
+          <option value="feeder">🛡️ Acc Kẹp (đứng yên trên đài cho hạ)</option>
+        </select>
+      </label>
+      <label>Proxy<select id="mAccProxy"></select></label>
+      <label>Proxy riêng (tùy chọn, vd ip:port:user:pass)<input id="mAccCustomProxy" type="text" /></label>
+      <label>Ghi chú / Tag<input id="mAccTag" type="text" placeholder="VD: Dàn 15M NV20" /></label>
+      <label class="chk"><input id="mAccEnabled" type="checkbox" checked /> Tham gia xoay vòng Batch</label>
+      <div class="modal-actions">
+        <button id="btnCloseAccModal" class="btn btn-ghost">Hủy</button>
+        <button id="btnSaveAccModal" class="btn btn-primary">Lưu Tài Khoản</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: IMPORT BULK ACCOUNTS -->
+  <div id="modalImport" class="modal hidden">
+    <div class="modal-box wide">
+      <h3>📥 Nhập Tài Khoản Hàng Loạt</h3>
+      <p class="hint">Mỗi dòng 1 acc: <code>taikhoan|matkhau</code> hoặc <code>taikhoan|matkhau|server|proxy</code> (chấp nhận <code>|</code>, <code>:</code>, <code>;</code>, tab).</p>
+      <textarea id="mImportText" rows="8" placeholder="taikhoan1|matkhau&#10;taikhoan2|matkhau|super3"></textarea>
+      <div class="form-grid-3" style="margin-top:8px">
+        <label>Server mặc định<select id="mImportServer"></select></label>
+        <label>Vai trò mặc định
+          <select id="mImportRole">
+            <option value="fighter">⚔️ Acc Đánh</option>
+            <option value="feeder">🛡️ Acc Kẹp</option>
+          </select>
+        </label>
+        <label>Proxy mặc định<select id="mImportProxy"></select></label>
+      </div>
+      <div class="modal-actions">
+        <button id="btnCloseImportModal" class="btn btn-ghost">Hủy</button>
+        <button id="btnDoImport" class="btn btn-primary">Nhập Danh Sách</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="js/api.js"></script>
+  <script src="js/render.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

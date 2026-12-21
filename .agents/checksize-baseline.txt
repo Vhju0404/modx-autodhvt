@@ -1,0 +1,24 @@
+# checksize baseline: cac file cu dang qua dai luc bat dau ap quy tac.
+# File trong danh sach nay chi duoc NHO DI (them toi da -slack dong de noi lenh goi).
+# Tach file xong thi chay lai checksize voi -baseline (chi siet lai, khong noi ra).
+11194	client/src/Game/UI/Panel.cs
+8512	client/src/Game/Entities/Char.cs
+8097	client/src/Game/Scenes/GameScr.cs
+6642	client/src/Game/Network/Controller.cs
+3423	client/src/Game/Core/GameCanvas.cs
+3271	client/src/Game/Network/Service.cs
+1945	client/src/Game/Graphics/Effect_End.cs
+1701	client/src/Game/Entities/Mob.cs
+1410	client/src/Game/Core/ServerListScreen.cs
+1295	client/src/Game/Network/Controller2.cs
+1187	client/src/Game/Core/mResources.cs
+1134	client/src/Game/Graphics/BackgroudEffect.cs
+1032	client/src/Game/Graphics/Image.cs
+1031	client/src/Game/Scenes/LoginScr.cs
+1022	client/src/Game/UI/TField.cs
+931	client/src/Game/Scenes/RegisterScreen.cs
+909	client/src/Engine/WaveAudioEngine.cs
+858	client/src/Game/World/TileMap.cs
+857	client/src/Game/Graphics/SmallImage.cs
+829	client/src/Game/Scenes/CrackBallScr.cs
+824	client/src/Game/UI/ChatPopup.cs
