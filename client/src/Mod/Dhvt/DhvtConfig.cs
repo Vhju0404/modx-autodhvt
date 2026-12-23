@@ -12,6 +12,10 @@ namespace Mod.Dhvt
         public string DhvtRole { get; set; } = "fighter";
         public int TournamentType { get; set; } = 4;
         public List<int> TournamentTypes { get; } = new List<int> { 4 };
+        public bool AutoScheduleEnabled { get; set; } = true;
+        public int WakeBeforeMin { get; set; } = 2;
+        public Dictionary<int, string> ChampionDays { get; } = new Dictionary<int, string>();
+        public string RegisteredSlot { get; set; } = "";
         public string AfterLossMode { get; set; } = "next_slot";
         public bool StopOnTask20Done { get; set; } = true;
         public bool GoMap52Early { get; set; } = true;
@@ -62,6 +66,20 @@ namespace Mod.Dhvt
                 ServerId = sv.GetString() ?? "";
             if (root.TryGetProperty("dhvt_role", out var rl) && rl.ValueKind == JsonValueKind.String)
                 DhvtRole = rl.GetString() ?? "fighter";
+            if (root.TryGetProperty("champion_days", out var cds) && cds.ValueKind == JsonValueKind.Object)
+            {
+                ChampionDays.Clear();
+                foreach (var prop in cds.EnumerateObject())
+                {
+                    if (int.TryParse(prop.Name, out int tIdx) && tIdx >= 0 && tIdx <= 4 && prop.Value.ValueKind == JsonValueKind.String)
+                    {
+                        string dv = (prop.Value.GetString() ?? "").Trim();
+                        if (!string.IsNullOrEmpty(dv)) ChampionDays[tIdx] = dv;
+                    }
+                }
+            }
+            if (root.TryGetProperty("registered_slot", out var rs) && rs.ValueKind == JsonValueKind.String)
+                RegisteredSlot = (rs.GetString() ?? "").Trim();
             if (root.TryGetProperty("settings", out var st) && st.ValueKind == JsonValueKind.Object)
                 ApplySettings(st);
             else
@@ -88,6 +106,10 @@ namespace Mod.Dhvt
             {
                 TournamentTypes.Add(System.Math.Clamp(TournamentType, 0, 4));
             }
+            if (s.TryGetProperty("auto_schedule_enabled", out var ase) && (ase.ValueKind == JsonValueKind.True || ase.ValueKind == JsonValueKind.False))
+                AutoScheduleEnabled = ase.GetBoolean();
+            if (s.TryGetProperty("wake_before_min", out var wbm) && wbm.TryGetInt32(out int wbv))
+                WakeBeforeMin = System.Math.Clamp(wbv, 0, 15);
             if (s.TryGetProperty("after_loss_mode", out var al) && al.ValueKind == JsonValueKind.String)
                 AfterLossMode = al.GetString() ?? "next_slot";
             if (s.TryGetProperty("stop_on_task20_done", out var t20) && (t20.ValueKind == JsonValueKind.True || t20.ValueKind == JsonValueKind.False))

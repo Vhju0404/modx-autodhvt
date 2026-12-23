@@ -1,7 +1,11 @@
+use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 fn default_true() -> bool {
     true
+}
+fn default_wake_before_min() -> u8 {
+    2
 }
 fn default_tournament_type() -> u8 {
     4 // Ngoại hạng (12h, 17h, 22h, 23h)
@@ -36,6 +40,12 @@ pub struct DhvtSettings {
     /// Danh sách các giải được phép đăng ký (tập con [0..=4]); rỗng -> rơi về [tournament_type]
     #[serde(default)]
     pub tournament_types: Vec<u8>,
+    /// Tự hẹn giờ bật/tắt acc theo khung đăng ký (tiết kiệm time on, thua là tắt ngay)
+    #[serde(default = "default_true")]
+    pub auto_schedule_enabled: bool,
+    /// Bật sớm trước giờ mở đăng ký HH:00 bao nhiêu phút (0..=15)
+    #[serde(default = "default_wake_before_min")]
+    pub wake_before_min: u8,
     /// "next_slot" (chờ khung giờ kế tiếp) | "stop" (thua là dừng hẳn acc)
     #[serde(default = "default_after_loss")]
     pub after_loss_mode: String,
@@ -75,6 +85,8 @@ impl Default for DhvtSettings {
         Self {
             tournament_type: default_tournament_type(),
             tournament_types: default_tournament_types(),
+            auto_schedule_enabled: true,
+            wake_before_min: default_wake_before_min(),
             after_loss_mode: default_after_loss(),
             stop_on_task20_done: true,
             go_map52_early: true,
@@ -99,6 +111,12 @@ pub struct DhvtProfile {
     /// "fighter" (Acc Đánh) | "feeder" (Acc Kẹp đứng yên trên đài)
     #[serde(default = "default_role")]
     pub dhvt_role: String,
+    /// Ngày đã vô địch theo từng giải ("0".."4" -> "YYYY-MM-DD"), đồng bộ từ Go QLTK sau mỗi lần tắt/bật theo lịch
+    #[serde(default)]
+    pub champion_days: HashMap<String, String>,
+    /// Khung giờ đã ghi danh bền vững từ Go QLTK (chống mở lại NPC 23 bấm nhầm Hủy đăng ký sau khi relog)
+    #[serde(default)]
+    pub registered_slot: String,
     #[serde(default)]
     pub settings: DhvtSettings,
 }
@@ -108,6 +126,8 @@ impl Default for DhvtProfile {
         Self {
             server: String::new(),
             dhvt_role: default_role(),
+            champion_days: HashMap::new(),
+            registered_slot: String::new(),
             settings: DhvtSettings::default(),
         }
     }

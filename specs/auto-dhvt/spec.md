@@ -1,4 +1,4 @@
-# Spec: MOD X · H TEAM — Auto Đại Hội Võ Thuật (ĐHVT) v1.0.1-beta
+# Spec: MOD X · H TEAM — Auto Đại Hội Võ Thuật (ĐHVT) v1.0.2-beta
 
 - **Trạng thái:** `da-chot`
 - **Thư mục dự án:** `auto-dhvt`
@@ -11,6 +11,8 @@
 | Cổng Web / IPC / Mutex | `20341` / `20340` / `Local\ModX_HTeam_AutoDHVT_SingleInstance` |
 | Window Title Prefix | `MODX-DHVT` |
 | `tournament_types` / `tournament_type` (`0..4`) | Tích chọn nhiều giải trong `[0..4]`: `0` Nhi đồng (`8,14,18h`), `1` Siêu cấp 1 (`9,13,19h`), `2` Siêu cấp 2 (`10,15,20h`), `3` Siêu cấp 3 (`11,16,21h`), `4` Ngoại hạng (`12,17,22,23h`, mặc định) |
+| `auto_schedule_enabled` / `wake_before_min` | `true` / `2` (`0..15` phút): Tự hẹn giờ ON/OFF theo khung đăng ký; ngoài giờ ngủ OFF (0 RAM/0 time on), tự bật sớm `N` phút trước `HH:00` để Xmap Map 52, thua / lỗi ĐK / vô địch / hết khung tự tắt sau grace 1.5–3.5s và hẹn khung tiếp theo |
+| `last_finished_slot` / `champion_days` | Lưu bền theo từng acc (đồng bộ Go ↔ Rust ↔ C#): chống bật lại khung vừa thua sau restart QLTK và ghi nhớ ngày vô địch riêng từng giải `0..4` |
 | `dhvt_role` (per-acc) | `"fighter"` (Acc Đánh, mặc định) \| `"feeder"` (Acc Kẹp — đứng im trên đài) |
 | `after_loss_mode` | `"next_slot"` (chờ khung giờ kế tiếp, mặc định) \| `"stop"` (thua là dừng hẳn acc) |
 | `stop_on_task20_done` | `true` (mặc định): acc bắt đầu ở `NV 20.1` sẽ tự dừng & ghi `XONG NV 20` khi `taskId > 20` hoặc `(taskId == 20 && taskIdx > 1)` |

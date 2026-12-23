@@ -27,6 +27,7 @@ namespace Mod.Dhvt
 
         private string _attemptedSlot = "";
         private string _lostSlot = "";
+        private string _closedSlot = "";
         private readonly string[] _championDays = new string[5];
         private int _activeSlotType = 4;
         private string _slotEnteredRing = "";
@@ -62,6 +63,23 @@ namespace Mod.Dhvt
             _cfg = cfg;
             _bridge = bridge;
             _activeSlotType = _cfg.NormalizedType;
+            SyncChampionDaysFromConfig();
+        }
+
+        private void SyncChampionDaysFromConfig()
+        {
+            foreach (var kv in _cfg.ChampionDays)
+                if (kv.Key >= 0 && kv.Key <= 4 && !string.IsNullOrEmpty(kv.Value))
+                    _championDays[kv.Key] = kv.Value;
+            if (!string.IsNullOrEmpty(_cfg.RegisteredSlot) && string.IsNullOrEmpty(RegisteredSlot))
+                RegisteredSlot = _cfg.RegisteredSlot;
+        }
+
+        private void EmitSlotClosedOnce(string slot, int tType, string msg)
+        {
+            if (_closedSlot == slot) return;
+            _closedSlot = slot;
+            _bridge?.SendDhvtEvent("slot_closed", slot, tType, CurrentRound, Wins, Losses, msg);
         }
 
         private int ResolveActiveType(int hour)
@@ -94,6 +112,7 @@ namespace Mod.Dhvt
 
         public void OnConfigUpdated()
         {
+            SyncChampionDaysFromConfig();
             int[] selected = _cfg.SelectedTypes;
             bool keepReg = false;
             int hashIdx = RegisteredSlot.LastIndexOf('#');
@@ -104,6 +123,7 @@ namespace Mod.Dhvt
             }
             if (!keepReg) RegisteredSlot = "";
             _attemptedSlot = "";
+            _closedSlot = "";
             _regSlotKey = "";
             _regSlotPicks = 0;
             _lastNpcMsg = "";
@@ -118,6 +138,7 @@ namespace Mod.Dhvt
         {
             RegisteredSlot = "";
             _attemptedSlot = "";
+            _closedSlot = "";
             _regSlotKey = "";
             _regSlotPicks = 0;
             _lastNpcMsg = "";
@@ -391,7 +412,8 @@ namespace Mod.Dhvt
             bool regOk = inSlotHour && RegisteredSlot == slot;
             bool regTried = inSlotHour && _attemptedSlot == slot;
             bool lostThisSlot = inSlotHour && _lostSlot == slot;
-            bool needMap52 = _cfg.GoMap52Early || (inSlotHour && !champThisType && !lostThisSlot && (nowDt.Minute < DhvtRules.RegEndMin || regOk));
+            bool preWake = _cfg.AutoScheduleEnabled && DhvtRules.IsPreWakeForSelected(selected, nowDt, _cfg.WakeBeforeMin, champMask);
+            bool needMap52 = _cfg.GoMap52Early || preWake || (inSlotHour && !champThisType && !lostThisSlot && (nowDt.Minute < DhvtRules.RegEndMin || regOk));
 
             if (needMap52 && TileMap.mapID != DhvtRules.MapDhvt)
             {
@@ -472,6 +494,7 @@ namespace Mod.Dhvt
                 {
                     StateName = "WaitNextSlot";
                     StatusText = $"Quá {nowDt.Hour:D2}:45 chưa lên đài — chờ giải {DhvtRules.NextSlotLabelForTypes(selected, nowDt, excludeCurrentHour: true, champMask)}";
+                    EmitSlotClosedOnce(slot, tType, StatusText);
                     StandNearNpc23(nowMs);
                     ModHost.HudStatus = StatusText;
                     return;
@@ -489,6 +512,7 @@ namespace Mod.Dhvt
             {
                 StateName = "WaitNextSlot";
                 StatusText = $"Quá giờ ghi danh {nowDt.Hour:D2}:24 — chờ giải {DhvtRules.NextSlotLabelForTypes(selected, nowDt, excludeCurrentHour: true, champMask)}";
+                EmitSlotClosedOnce(slot, tType, StatusText);
                 StandNearNpc23(nowMs);
                 ModHost.HudStatus = StatusText;
                 return;
@@ -540,6 +564,17 @@ namespace Mod.Dhvt
                 var caps = new string[sz];
                 for (int i = 0; i < sz; i++)
                     caps[i] = GameOps.GetCommandText(GameCanvas.menu.menuItems.elementAt(i) as Command);
+                if (DhvtRules.MenuShowsAlreadyRegistered(caps))
+                {
+                    _attemptedSlot = slot;
+                    RegisteredSlot = slot;
+                    _npcOpenAttempts = 0;
+                    _menuSteps = 0;
+                    _regSlotPicks = 0;
+                    GameOps.CloseMenu();
+                    _bridge?.SendDhvtEvent("registered", slot, tType, CurrentRound, Wins, Losses, $"Đã ghi danh {DhvtRules.TournamentName(tType)} từ trước (không bấm Hủy)");
+                    return;
+                }
                 int idx = DhvtRules.FindDhvtMenuIndex(caps, tType);
                 if (idx >= 0)
                 {

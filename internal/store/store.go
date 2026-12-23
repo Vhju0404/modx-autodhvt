@@ -145,7 +145,7 @@ func (s *Store) loadAll() {
 	defer s.mu.Unlock()
 
 	if raw, err := os.ReadFile(filepath.Join(s.dir, "settings.json")); err == nil {
-		var cfg model.Settings
+		cfg := model.DefaultSettings()
 		if json.Unmarshal(raw, &cfg) == nil {
 			s.Settings = NormalizeSettings(cfg)
 		}

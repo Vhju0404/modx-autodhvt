@@ -3,7 +3,8 @@ use std::sync::Arc;
 use crate::bot::combat::find_nearest_opponent;
 use crate::bot::fsm::BotFsm;
 use crate::bot::rules::{
-    WallClock, ANTI_AFK_INTERVAL_MS, FEEDER_TIEBREAK_DELAY_MS, MAP_DHVT, NPC_GHI_DANH, RING_Y,
+    find_dhvt_menu_index, menu_shows_already_registered, tournament_name, WallClock,
+    ANTI_AFK_INTERVAL_MS, FEEDER_TIEBREAK_DELAY_MS, MAP_DHVT, NPC_GHI_DANH, RING_Y,
     START_WAIT_MAX_MS,
 };
 use crate::proto::codec::Packet;
@@ -143,6 +144,138 @@ impl BotFsm {
             self.anti_afk_dir = -self.anti_afk_dir;
             let tx = (st.cx + self.anti_afk_dir * 24).clamp(40, max_w);
             let _ = teleport_to(st, tx, st.cy, false, out_pkts);
+        }
+    }
+
+    pub(super) fn sync_champion_days_from_profile(&mut self) {
+        for (k, day) in &self.profile.champion_days {
+            if let Ok(idx) = k.trim().parse::<usize>() {
+                if idx <= 4 && !day.trim().is_empty() {
+                    self.champion_days[idx] = day.trim().to_string();
+                }
+            }
+        }
+        let reg = self.profile.registered_slot.trim();
+        if !reg.is_empty() && self.registered_slot.is_empty() {
+            self.registered_slot = reg.to_string();
+        }
+    }
+
+    pub(super) fn emit_slot_closed_once(&mut self, slot: &str, t_type: usize, msg: &str) {
+        if self.closed_slot == slot {
+            return;
+        }
+        self.closed_slot = slot.to_string();
+        self.emit_dhvt_event("slot_closed", slot, t_type, msg);
+    }
+
+    pub(super) fn tick_register_npc23(
+        &mut self,
+        st: &mut SessionState,
+        t_type: usize,
+        slot: &str,
+        now_ms: i64,
+        out_pkts: &mut Vec<Packet>,
+    ) {
+        self.fsm_state = "RegisterNpc23".into();
+        if self.reg_slot_key != slot {
+            self.reg_slot_key = slot.to_string();
+            self.reg_slot_picks = 0;
+            self.last_npc_msg.clear();
+        }
+        let Some((nx, ny)) = find_nearest_npc23(st) else {
+            self.status_text = "Map 52 — chưa thấy NPC Ghi danh [23]".into();
+            return;
+        };
+        let floor_ny = st
+            .map_grid
+            .as_ref()
+            .map(|g| g.find_floor_y(&st.tile_types, nx, ny))
+            .unwrap_or(ny);
+        if (st.cx - nx).abs() > 55 || (st.cy - floor_ny).abs() > 55 {
+            if now_ms - self.last_move_ms >= 220 {
+                self.last_move_ms = now_ms;
+                let _ = teleport_to(st, nx, floor_ny, true, out_pkts);
+            }
+            self.status_text = format!("Đang áp sát NPC Ghi danh ({},{})", nx, floor_ny);
+            return;
+        }
+
+        if let Some(menu) = st.menu.clone() {
+            // Bỏ qua menu lạ còn sót (vd Ôsin [OK / Từ chối]) trước khi mình mở NPC 23
+            if self.npc_open_attempts == 0 && self.menu_steps == 0 {
+                st.menu = None;
+                return;
+            }
+            if now_ms - self.last_menu_pick_ms < 850 {
+                return;
+            }
+            if menu_shows_already_registered(&menu.options) {
+                st.menu = None;
+                self.attempted_slot = slot.to_string();
+                self.registered_slot = slot.to_string();
+                self.npc_open_attempts = 0;
+                self.menu_steps = 0;
+                self.reg_slot_picks = 0;
+                self.emit_dhvt_event(
+                    "registered",
+                    slot,
+                    t_type,
+                    &format!("Đã ghi danh {} từ trước (giữ nguyên, không bấm Hủy)", tournament_name(t_type)),
+                );
+                return;
+            }
+            if let Some(idx) = find_dhvt_menu_index(&menu.options, t_type) {
+                self.menu_steps += 1;
+                self.reg_slot_picks = self.reg_slot_picks.saturating_add(1);
+                if self.menu_steps > 6 || self.reg_slot_picks > 6 {
+                    self.attempted_slot = slot.to_string();
+                    st.menu = None;
+                    self.menu_steps = 0;
+                    let note = if self.last_npc_msg.is_empty() {
+                        format!("Không thể ghi danh {} sau {} bước", tournament_name(t_type), self.reg_slot_picks)
+                    } else {
+                        format!("Không thể ghi danh {}: {}", tournament_name(t_type), self.last_npc_msg)
+                    };
+                    self.emit_dhvt_event("register_failed", slot, t_type, &note);
+                    return;
+                }
+                self.last_menu_pick_ms = now_ms;
+                self.last_open_npc_ms = now_ms;
+                self.npc_open_attempts = 0;
+                st.menu = None;
+                out_pkts.push(tx::confirm_menu(menu.npc_id, idx as i8));
+                self.status_text = format!("Đang chọn \"{}\" tại NPC 23", menu.options[idx]);
+                return;
+            }
+            let opts = menu.options.join(" | ");
+            st.menu = None;
+            self.attempted_slot = slot.to_string();
+            self.menu_steps = 0;
+            self.emit_dhvt_event(
+                "register_failed",
+                slot,
+                t_type,
+                &format!("Menu NPC 23 không có {}: {}", tournament_name(t_type), opts),
+            );
+            return;
+        }
+
+        if now_ms - self.last_menu_pick_ms < 2200 {
+            return;
+        }
+        if now_ms - self.last_open_npc_ms >= 3200 {
+            if self.npc_open_attempts >= 5 {
+                self.npc_open_attempts = 0;
+                self.attempted_slot = slot.to_string();
+                self.emit_dhvt_event("register_failed", slot, t_type, "NPC 23 không phản hồi sau 5 lần mở -> bỏ khung");
+                return;
+            }
+            self.npc_open_attempts += 1;
+            self.last_open_npc_ms = now_ms;
+            self.menu_steps = 0;
+            out_pkts.push(tx::open_menu(NPC_GHI_DANH));
+            self.status_text = format!("Đang mở NPC Ghi danh (lần {})...", self.npc_open_attempts);
         }
     }
 }

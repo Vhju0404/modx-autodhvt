@@ -40,6 +40,11 @@ window.Render = (function () {
         if (m) sessTag = " [s:" + m[1].slice(-4) + "]";
       }
     }
+    const existingTag = hostPort.match(/\s*(\[s:[^\]]+\])$/i);
+    if (existingTag) {
+      if (!sessTag) sessTag = " " + existingTag[1];
+      hostPort = hostPort.slice(0, existingTag.index).trim();
+    }
     if (privacy) {
       const p = hostPort.split(":");
       const host = p[0] || "";
@@ -68,13 +73,18 @@ window.Render = (function () {
     return { aliasByID, sensitivePairs };
   }
 
-  function scheduleBanner(sched) {
+  function scheduleBanner(sched, cfg) {
     const el = document.getElementById("schedBanner");
     const badge = document.getElementById("schedClockBadge");
     if (!sched) return;
     if (el) {
+      const autoOn = !cfg || cfg.auto_schedule_enabled !== false;
+      const wb = cfg && cfg.wake_before_min != null ? cfg.wake_before_min : 2;
+      const modeTag = autoOn
+        ? `<span class="pill pill-sleep" style="margin-left:4px">⏰ Tự ON/OFF · bật sớm ${esc(wb)}p</span>`
+        : `<span class="pill pill-muted" style="margin-left:4px">Treo 24/7</span>`;
       el.innerHTML = `Giải đang chọn: <b>${esc(sched.tournament_name)}</b> (${esc(sched.hours_text)}) · `
-        + `<b>${esc(sched.phase_label)}</b> · Giờ server VN (UTC+7): <code>${esc(sched.server_clock)}</code>`;
+        + `<b>${esc(sched.phase_label)}</b> · Giờ server VN (UTC+7): <code>${esc(sched.server_clock)}</code> ${modeTag}`;
     }
     if (badge) {
       const cls = sched.phase === "register" ? "pill-ok"
@@ -85,6 +95,23 @@ window.Render = (function () {
     }
   }
 
+  function formatWakeLine(nextWakeAt, nextWakeSlot, fallbackStatus) {
+    if (!nextWakeAt || nextWakeAt <= 0) {
+      return fallbackStatus || "Chờ khung giải hợp lệ";
+    }
+    const remSec = Math.max(0, Math.ceil((nextWakeAt - Date.now()) / 1000));
+    const slotTxt = nextWakeSlot || "Khung kế tiếp";
+    return remSec > 0 ? `${slotTxt} · còn ${fmtCountdown(remSec)}` : `${slotTxt} · đang bật lại...`;
+  }
+
+  function updateWakeCountdowns() {
+    document.querySelectorAll(".wake-cd[data-wake-at]").forEach(el => {
+      const at = Number(el.dataset.wakeAt || 0);
+      if (!at) return;
+      el.textContent = formatWakeLine(at, el.dataset.wakeSlot || "", "");
+    });
+  }
+
   function summary(state) {
     const s = state.summary || {};
     document.getElementById("appVersion").textContent = state.app_version || "v1.0.0";
@@ -93,6 +120,8 @@ window.Render = (function () {
     const cfg = state.settings || {};
     const maxTabs = cfg.max_tabs || 20;
     document.getElementById("stRun").textContent = `${s.running_accounts || 0} / ${maxTabs}`;
+    const stSleep = document.getElementById("stSleep");
+    if (stSleep) stSleep.textContent = s.sleeping_accounts || 0;
     const tbMax = document.getElementById("topbarMaxTabs");
     if (tbMax && document.activeElement !== tbMax) tbMax.value = maxTabs;
     const tbSize = document.getElementById("topbarWinSize");
@@ -126,7 +155,7 @@ window.Render = (function () {
       if (el) el.type = priv ? "password" : "text";
     }
 
-    scheduleBanner(s.schedule);
+    scheduleBanner(s.schedule, cfg);
   }
 
   function accounts(state, selectedIds, filters) {
@@ -144,6 +173,7 @@ window.Render = (function () {
       if (filters.server && a.server !== filters.server) return false;
       if (filters.role && (a.dhvt_role || "fighter") !== filters.role) return false;
       if (filters.status === "running" && !rt.running) return false;
+      if (filters.status === "sleeping" && !rt.sleeping) return false;
       if (filters.status === "ring" && !rt.in_ring) return false;
       if (filters.status === "done" && !a.dhvt_done) return false;
       if (q) {
@@ -178,10 +208,17 @@ window.Render = (function () {
 
       const statePill = rt.running
         ? `<span class="pill ${rt.in_ring ? "pill-ok" : "pill-cyan"}">${rt.headless ? "ẨN" : "HIỆN"} · ${esc(rt.fsm_state || "Run")}</span>`
-        : (a.dhvt_done ? `<span class="pill pill-ok">XONG ĐHVT</span>` : `<span class="pill pill-muted">Chờ chạy</span>`);
+        : (rt.sleeping
+          ? `<span class="pill pill-sleep">💤 HẸN GIỜ (OFF)</span>`
+          : (a.dhvt_done ? `<span class="pill pill-ok">XONG ĐHVT</span>` : `<span class="pill pill-muted">Chờ chạy</span>`));
 
-      const mapTxt = rt.running ? `Map ${rt.map_id}${rt.map_name ? " · " + esc(rt.map_name) : ""} K${rt.zone_id}` : "Ngoại tuyến";
+      const mapTxt = rt.running
+        ? `Map ${rt.map_id}${rt.map_name ? " · " + esc(rt.map_name) : ""} K${rt.zone_id}`
+        : (rt.sleeping ? `Ngủ tiết kiệm time on · ${rt.headless ? "Ẩn Rust" : "Hiện C#"}` : "Ngoại tuyến");
       const statusNote = API.scrubSensitive(rt.status_text || a.last_status_note || "", priv, sensitivePairs);
+      const statusLineHtml = rt.sleeping && rt.next_wake_at > 0
+        ? `<div class="cell-sub ellipsis wake-cd" data-wake-at="${rt.next_wake_at}" data-wake-slot="${esc(rt.next_wake_slot || "")}" title="${esc(statusNote)}">${esc(formatWakeLine(rt.next_wake_at, rt.next_wake_slot, statusNote))}</div>`
+        : `<div class="cell-sub ellipsis" title="${esc(statusNote)}">${esc(statusNote)}</div>`;
 
       const wins = Math.max(a.total_wins || 0, rt.wins || 0);
       const losses = Math.max(a.total_losses || 0, rt.losses || 0);
@@ -191,12 +228,15 @@ window.Render = (function () {
 
       const rawProxy = rt.active_proxy || (a.custom_proxy ? a.custom_proxy : (pxMap[a.proxy_id] || a.proxy_id || "auto"));
       const pxTxt = formatProxyDisplay(rawProxy, priv);
-      const ramTxt = rt.running ? (rt.headless ? "~1 MB (Rust)" : `${rt.ram_mb || 0} MB`) : "—";
+      const ramTxt = rt.running ? (rt.headless ? "~1 MB (Rust)" : `${rt.ram_mb || 0} MB`) : (rt.sleeping ? "0 MB (OFF)" : "—");
 
       const actionBtn = rt.running
         ? `<button class="btn btn-xs btn-danger" data-act="stop" data-id="${a.id}">Dừng</button>`
-        : `<button class="btn btn-xs btn-primary" data-act="start-hidden" data-id="${a.id}">Ẩn</button>
-           <button class="btn btn-xs btn-cyan" data-act="start-visible" data-id="${a.id}">Hiện</button>`;
+        : (rt.sleeping
+          ? `<button class="btn btn-xs btn-cyan" data-act="force-start" data-id="${a.id}" data-hl="${rt.headless ? "1" : "0"}" title="Mở acc ngay không chờ tới giờ hẹn">Bật ngay</button>
+             <button class="btn btn-xs btn-danger-soft" data-act="stop" data-id="${a.id}" title="Hủy hẹn giờ acc này">Hủy</button>`
+          : `<button class="btn btn-xs btn-primary" data-act="start-hidden" data-id="${a.id}">Ẩn</button>
+             <button class="btn btn-xs btn-cyan" data-act="start-visible" data-id="${a.id}">Hiện</button>`);
 
       return `<tr>
         <td><input type="checkbox" class="acc-chk" data-id="${a.id}" ${chk} /></td>
@@ -215,7 +255,7 @@ window.Render = (function () {
         <td>
           <div>${statePill}</div>
           <div class="cell-sub">${mapTxt}</div>
-          <div class="cell-sub ellipsis" title="${esc(statusNote)}">${esc(statusNote)}</div>
+          ${statusLineHtml}
         </td>
         <td>
           <div class="cell-main"><span class="c-green">${wins}W</span> · <span class="c-red">${losses}L</span> · Vòng ${rounds}</div>
@@ -253,6 +293,7 @@ window.Render = (function () {
       round_loss: ["pill-warn", "Thua"],
       champion: ["pill-warn", "Vô địch"],
       task20_done: ["pill-ok", "Xong NV20"],
+      slot_closed: ["pill-muted", "Hết khung"],
       lost_stop: ["pill-muted", "Dừng thua"]
     };
     tbody.innerHTML = list.map(h => {
@@ -358,6 +399,15 @@ window.Render = (function () {
     });
   }
 
+  function syncScheduleBarStyle() {
+    const cb = document.getElementById("qAutoSchedule");
+    const wb = document.getElementById("qWakeBefore");
+    const bar = cb ? cb.closest(".sched-mode-bar") : null;
+    const on = !cb || !!cb.checked;
+    if (bar) bar.classList.toggle("is-off", !on);
+    if (wb) wb.disabled = !on;
+  }
+
   function settingsForm(s) {
     if (!s) return;
     const rawTours = (Array.isArray(s.tournament_types) && s.tournament_types.length > 0)
@@ -366,6 +416,11 @@ window.Render = (function () {
     const tourSet = new Set(rawTours.map(Number));
     document.querySelectorAll(".tour-chk").forEach(cb => { cb.checked = tourSet.has(Number(cb.value)); });
     syncTourChipStyles();
+    const elAutoSched = document.getElementById("qAutoSchedule");
+    if (elAutoSched) elAutoSched.checked = s.auto_schedule_enabled !== false;
+    const elWake = document.getElementById("qWakeBefore");
+    if (elWake) elWake.value = s.wake_before_min != null ? s.wake_before_min : 2;
+    syncScheduleBarStyle();
     document.getElementById("qAfterLoss").value = s.after_loss_mode || "next_slot";
     document.getElementById("qStopTask20").checked = s.stop_on_task20_done !== false;
     document.getElementById("qGoMap52Early").checked = s.go_map52_early !== false;
@@ -402,5 +457,5 @@ window.Render = (function () {
     document.getElementById("setTgChat").value = s.telegram_chat_id || "";
   }
 
-  return { summary, scheduleBanner, accounts, history, logs, proxiesAndServers, settingsForm, syncTourChipStyles };
+  return { summary, scheduleBanner, updateWakeCountdowns, accounts, history, logs, proxiesAndServers, settingsForm, syncTourChipStyles, syncScheduleBarStyle };
 })();

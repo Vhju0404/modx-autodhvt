@@ -187,6 +187,9 @@ func (m *Manager) GetSummary() model.DashboardSummary {
 		if row.Runtime.Running {
 			sum.RunningAccounts++
 		}
+		if row.Runtime.Sleeping {
+			sum.SleepingAccounts++
+		}
 		if row.Runtime.Connected {
 			sum.OnlineAccounts++
 		}

@@ -19,6 +19,12 @@ func newID(prefix string) string {
 
 func cloneAccount(acc model.Account, includePassword bool) model.Account {
 	cp := acc
+	if len(acc.ChampionDays) > 0 {
+		cp.ChampionDays = make(map[int]string, len(acc.ChampionDays))
+		for k, v := range acc.ChampionDays {
+			cp.ChampionDays[k] = v
+		}
+	}
 	if !includePassword {
 		cp.Password = ""
 		cp.PasswordEnc = ""
@@ -84,8 +90,17 @@ func (s *Store) UpsertAccount(acc model.Account) (model.Account, error) {
 				if acc.RegisteredSlot == "" {
 					acc.RegisteredSlot = prev.RegisteredSlot
 				}
+				if acc.LastFinishedSlot == "" {
+					acc.LastFinishedSlot = prev.LastFinishedSlot
+				}
 				if acc.ChampionDay == "" {
 					acc.ChampionDay = prev.ChampionDay
+				}
+				if len(acc.ChampionDays) == 0 && len(prev.ChampionDays) > 0 {
+					acc.ChampionDays = make(map[int]string, len(prev.ChampionDays))
+					for k, v := range prev.ChampionDays {
+						acc.ChampionDays[k] = v
+					}
 				}
 				s.Accounts[i] = acc
 				if err := s.saveAccountsLocked(); err != nil {
@@ -232,8 +247,26 @@ func (s *Store) RecordDhvtEvent(accountID string, charID int, charName, kind, sl
 			s.Accounts[i].TotalWins++
 		case "round_loss":
 			s.Accounts[i].TotalLosses++
+			if strings.TrimSpace(slot) != "" {
+				s.Accounts[i].LastFinishedSlot = strings.TrimSpace(slot)
+			}
+		case "register_failed", "slot_closed":
+			if strings.TrimSpace(slot) != "" {
+				s.Accounts[i].LastFinishedSlot = strings.TrimSpace(slot)
+			}
 		case "champion":
-			s.Accounts[i].ChampionDay = model.DayKey(model.NowVietnam())
+			champDay := model.DayKey(model.NowVietnam())
+			if idx := strings.IndexByte(slot, '@'); idx == 10 {
+				champDay = slot[:idx]
+			}
+			s.Accounts[i].ChampionDay = champDay
+			if s.Accounts[i].ChampionDays == nil {
+				s.Accounts[i].ChampionDays = make(map[int]string, 5)
+			}
+			s.Accounts[i].ChampionDays[model.ClampTournamentType(tType)] = champDay
+			if strings.TrimSpace(slot) != "" {
+				s.Accounts[i].LastFinishedSlot = strings.TrimSpace(slot)
+			}
 		}
 		s.Accounts[i].LastRunAt = now
 		if strings.TrimSpace(message) != "" {
@@ -335,7 +368,9 @@ func (s *Store) ResetAccountProgress(ids []string, all bool) (int, error) {
 		}
 		s.Accounts[i].DhvtDone = false
 		s.Accounts[i].RegisteredSlot = ""
+		s.Accounts[i].LastFinishedSlot = ""
 		s.Accounts[i].ChampionDay = ""
+		s.Accounts[i].ChampionDays = nil
 		s.Accounts[i].TotalWins = 0
 		s.Accounts[i].TotalLosses = 0
 		s.Accounts[i].TotalRounds = 0

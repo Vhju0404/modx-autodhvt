@@ -28,9 +28,11 @@ type SwarmStartReq struct {
 	Host         string         `json:"host"`
 	Port         int            `json:"port"`
 	Proxy        string         `json:"proxy,omitempty"`
-	HubPort   int            `json:"hub_port"`
-	DhvtRole  string         `json:"dhvt_role"`
-	Settings  model.Settings `json:"settings"`
+	HubPort        int               `json:"hub_port"`
+	DhvtRole       string            `json:"dhvt_role"`
+	ChampionDays   map[string]string `json:"champion_days,omitempty"`
+	RegisteredSlot string            `json:"registered_slot,omitempty"`
+	Settings       model.Settings    `json:"settings"`
 }
 
 type swarmEvent struct {
@@ -193,14 +195,19 @@ func (d *SwarmDaemon) readStderrLoop(r io.Reader) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 8*1024), 64*1024)
 	var lastEmit time.Time
+	burst := 0
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
 			continue
 		}
-		if time.Since(lastEmit) < 1500*time.Millisecond {
+		if time.Since(lastEmit) >= 1500*time.Millisecond {
+			burst = 0
+		}
+		if burst >= 5 {
 			continue
 		}
+		burst++
 		lastEmit = time.Now()
 		d.mu.Lock()
 		fn := d.onStderr

@@ -48,14 +48,16 @@ type Account struct {
 	TaskID         int    `json:"task_id"`
 	TaskIndex      int    `json:"task_index"`
 	TaskCount      int    `json:"task_count"`
-	TotalWins      int    `json:"total_wins"`
-	TotalLosses    int    `json:"total_losses"`
-	TotalRounds    int    `json:"total_rounds"`
-	RegisteredSlot string `json:"registered_slot,omitempty"`
-	ChampionDay    string `json:"champion_day,omitempty"`
-	DhvtDone       bool   `json:"dhvt_done"`
-	LastStatusNote string `json:"last_status_note,omitempty"`
-	LastRunAt      int64  `json:"last_run_at"`
+	TotalWins        int            `json:"total_wins"`
+	TotalLosses      int            `json:"total_losses"`
+	TotalRounds      int            `json:"total_rounds"`
+	RegisteredSlot   string         `json:"registered_slot,omitempty"`
+	LastFinishedSlot string         `json:"last_finished_slot,omitempty"`
+	ChampionDay      string         `json:"champion_day,omitempty"`
+	ChampionDays     map[int]string `json:"champion_days,omitempty"`
+	DhvtDone         bool           `json:"dhvt_done"`
+	LastStatusNote   string         `json:"last_status_note,omitempty"`
+	LastRunAt        int64          `json:"last_run_at"`
 }
 
 // Settings chứa toàn bộ cấu hình của MOD X Auto Đại Hội Võ Thuật (ĐHVT).
@@ -71,9 +73,11 @@ type Settings struct {
 	AutoRotateProxy    bool   `json:"auto_rotate_proxy"`
 
 	// Cài đặt lõi Đại Hội Võ Thuật (Map 52 -> 51)
-	TournamentType    int    `json:"tournament_type"`            // tương thích ngược (giải đầu trong TournamentTypes)
-	TournamentTypes   []int  `json:"tournament_types,omitempty"` // tập giải được chọn: tập con [0..4]
-	AfterLossMode     string `json:"after_loss_mode"`            // "next_slot" | "stop"
+	TournamentType      int    `json:"tournament_type"`            // tương thích ngược (giải đầu trong TournamentTypes)
+	TournamentTypes     []int  `json:"tournament_types,omitempty"` // tập giải được chọn: tập con [0..4]
+	AutoScheduleEnabled bool   `json:"auto_schedule_enabled"`      // tự bật/tắt acc theo khung đăng ký, thua là tắt ngay hẹn khung sau
+	WakeBeforeMin       int    `json:"wake_before_min"`            // bật sớm trước giờ mở ĐK HH:00 bao nhiêu phút (0..15, mặc định 2)
+	AfterLossMode       string `json:"after_loss_mode"`            // "next_slot" | "stop"
 	StopOnTask20Done  bool   `json:"stop_on_task20_done"` // tự dừng khi xong NV 20.1 ĐHVT
 	GoMap52Early      bool   `json:"go_map52_early"`      // đi sẵn ra Map 52 chờ giờ
 	AutoEatBean       bool   `json:"auto_eat_bean"`       // tự ăn đậu khi HP < 45% hoặc MP < 30%
@@ -118,9 +122,11 @@ func DefaultSettings() Settings {
 		MaxTabs:            20,
 		MaxAccPerProxy:     5,
 		AutoRotateProxy:    true,
-		TournamentType:     4,        // Ngoại hạng (12h, 17h, 22h, 23h)
-		TournamentTypes:    []int{4}, // mặc định Ngoại hạng; người dùng tích chọn thêm nhiều giải tùy ý
-		AfterLossMode:      AfterLossNextSlot,
+		TournamentType:      4,        // Ngoại hạng (12h, 17h, 22h, 23h)
+		TournamentTypes:     []int{4}, // mặc định Ngoại hạng; người dùng tích chọn thêm nhiều giải tùy ý
+		AutoScheduleEnabled: true,     // mặc định bật tự hẹn giờ ON/OFF theo khung (không on 24/7)
+		WakeBeforeMin:       2,        // bật sớm 2 phút trước HH:00 (vd 11:58) để kịp Xmap ra Map 52
+		AfterLossMode:       AfterLossNextSlot,
 		StopOnTask20Done:   true,
 		GoMap52Early:       true,
 		AutoEatBean:        true,
@@ -214,6 +220,10 @@ type AccountRuntime struct {
 	InRing         bool    `json:"in_ring"`
 	FSMState       string  `json:"fsm_state"`
 	StatusText     string  `json:"status_text"`
+	Scheduled      bool    `json:"scheduled"`
+	Sleeping       bool    `json:"sleeping"`
+	NextWakeAt     int64   `json:"next_wake_at,omitempty"`
+	NextWakeSlot   string  `json:"next_wake_slot,omitempty"`
 	ActiveProxy    string  `json:"active_proxy"`
 	RamMB          int     `json:"ram_mb"`
 	LastHeartbeat  int64   `json:"last_heartbeat"`
@@ -246,8 +256,9 @@ type DashboardSummary struct {
 	TotalAccounts   int          `json:"total_accounts"`
 	FighterCount    int          `json:"fighter_count"`
 	FeederCount     int          `json:"feeder_count"`
-	RunningAccounts int          `json:"running_accounts"`
-	OnlineAccounts  int          `json:"online_accounts"`
+	RunningAccounts  int          `json:"running_accounts"`
+	SleepingAccounts int          `json:"sleeping_accounts"`
+	OnlineAccounts   int          `json:"online_accounts"`
 	RegisteredNow   int          `json:"registered_now"`
 	InRingAccounts  int          `json:"in_ring_accounts"`
 	DoneAccounts    int          `json:"done_accounts"`

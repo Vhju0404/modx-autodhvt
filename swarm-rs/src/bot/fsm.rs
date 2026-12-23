@@ -7,22 +7,21 @@ pub use crate::bot::rules::{
     is_fatal_captcha_error, should_retry_captcha, CAPTCHA_MAX_STUCK_MS,
 };
 use crate::bot::rules::{
-    active_tournament_for_hour, classify_server_text_for_type, find_dhvt_menu_index,
-    in_time_window, is_on_task20_dhvt, is_task20_dhvt_finished, local_wall_clock,
+    active_tournament_for_hour, classify_server_text_for_type, in_time_window, is_on_task20_dhvt,
+    is_pre_wake_for_selected, is_task20_dhvt_finished, local_wall_clock,
     next_slot_label_for_types, tournament_name, DhvtTextSignal, WallClock, BACK_MIN, MAP_DHVT,
-    MAP_RING, NPC_GHI_DANH, REG_END_MIN, WAIT_RING_GIVEUP_MIN,
+    MAP_RING, REG_END_MIN, WAIT_RING_GIVEUP_MIN,
 };
 
 #[path = "fsm_ring.rs"]
 mod fsm_ring;
-use fsm_ring::find_nearest_npc23;
 use crate::proto::codec::Packet;
 use crate::proto::tx;
 use crate::state::SessionState;
 use crate::text::is_system_maintenance_notice;
 use crate::world::graph::MapGraph;
 use crate::world::shared::{is_offline_map, SharedWorld};
-use crate::world::xmap::{teleport_to, Navigator};
+use crate::world::xmap::Navigator;
 
 #[derive(Debug, Clone)]
 pub enum OutboundMsg {
@@ -59,8 +58,9 @@ pub struct BotFsm {
     pub registered_slot: String,
     pub attempted_slot: String,
     pub lost_slot: String,
+    pub(super) closed_slot: String,
     pub champion_day: String,
-    pub champion_days: [String; 5],
+    pub(super) champion_days: [String; 5],
     pub active_slot_type: usize,
     pub current_round: i32,
     pub wins: i32,
@@ -83,17 +83,17 @@ pub struct BotFsm {
     travel_map_id: u16,
     travel_map_since_ms: i64,
     xmap_reset_attempts: u8,
-    last_open_npc_ms: i64,
-    last_menu_pick_ms: i64,
-    last_move_ms: i64,
-    last_anti_afk_ms: i64,
-    anti_afk_dir: i16,
-    last_revive_ms: i64,
-    npc_open_attempts: u8,
-    menu_steps: u8,
-    reg_slot_key: String,
-    reg_slot_picks: u8,
-    last_npc_msg: String,
+    pub(super) last_open_npc_ms: i64,
+    pub(super) last_menu_pick_ms: i64,
+    pub(super) last_move_ms: i64,
+    pub(super) last_anti_afk_ms: i64,
+    pub(super) anti_afk_dir: i16,
+    pub(super) last_revive_ms: i64,
+    pub(super) npc_open_attempts: u8,
+    pub(super) menu_steps: u8,
+    pub(super) reg_slot_key: String,
+    pub(super) reg_slot_picks: u8,
+    pub(super) last_npc_msg: String,
     done_emitted: bool,
 
     // Captcha lock + retry + 35s watchdog
@@ -103,7 +103,7 @@ pub struct BotFsm {
 impl BotFsm {
     pub fn new(profile: DhvtProfile) -> Self {
         let initial_type = profile.normalized_type();
-        Self {
+        let mut s = Self {
             profile,
             fsm_state: "WaitWorld".into(),
             status_text: "Đang kết nối vào game...".into(),
@@ -114,6 +114,7 @@ impl BotFsm {
             registered_slot: String::new(),
             attempted_slot: String::new(),
             lost_slot: String::new(),
+            closed_slot: String::new(),
             champion_day: String::new(),
             champion_days: Default::default(),
             active_slot_type: initial_type,
@@ -148,13 +149,16 @@ impl BotFsm {
             last_npc_msg: String::new(),
             done_emitted: false,
             captcha: CaptchaGuard::default(),
-        }
+        };
+        s.sync_champion_days_from_profile();
+        s
     }
 
     pub fn apply_profile(&mut self, profile: DhvtProfile, _now_ms: i64) {
         let prev_types = self.profile.selected_types();
         let next_types = profile.selected_types();
         self.profile = profile;
+        self.sync_champion_days_from_profile();
         if prev_types != next_types {
             let keep_reg = self
                 .registered_slot
@@ -166,6 +170,7 @@ impl BotFsm {
                 self.registered_slot.clear();
             }
             self.attempted_slot.clear();
+            self.closed_slot.clear();
             self.reg_slot_key.clear();
             self.reg_slot_picks = 0;
             self.last_npc_msg.clear();
@@ -209,6 +214,7 @@ impl BotFsm {
     pub fn reset_progress(&mut self) {
         self.registered_slot.clear();
         self.attempted_slot.clear();
+        self.closed_slot.clear();
         self.reg_slot_key.clear();
         self.reg_slot_picks = 0;
         self.last_npc_msg.clear();
@@ -517,7 +523,10 @@ impl BotFsm {
         let reg_ok = in_slot_hour && self.registered_slot == slot;
         let reg_tried = in_slot_hour && self.attempted_slot == slot;
         let lost_this_slot = in_slot_hour && self.lost_slot == slot;
+        let pre_wake = self.profile.settings.auto_schedule_enabled
+            && is_pre_wake_for_selected(&selected, clock, self.profile.settings.wake_before_min, &champ_mask).is_some();
         let need_map52 = self.profile.settings.go_map52_early
+            || pre_wake
             || (in_slot_hour && !champ_this_type && !lost_this_slot && (clock.minute < REG_END_MIN || reg_ok));
 
         if need_map52 && st.map_id != MAP_DHVT {
@@ -606,11 +615,9 @@ impl BotFsm {
         if reg_ok {
             if clock.minute >= WAIT_RING_GIVEUP_MIN && self.slot_entered_ring != slot {
                 self.fsm_state = "WaitNextSlot".into();
-                self.status_text = format!(
-                    "Quá {:02}:45 chưa lên đài — chờ giải {}",
-                    clock.hour,
-                    next_slot_label_for_types(&selected, clock, true, &champ_mask)
-                );
+                let msg = format!("Quá {:02}:45 chưa lên đài — chờ giải {}", clock.hour, next_slot_label_for_types(&selected, clock, true, &champ_mask));
+                self.emit_slot_closed_once(&slot, t_type, &msg);
+                self.status_text = msg;
                 self.stand_near_npc23(st, now_ms, out_pkts);
                 return;
             }
@@ -634,113 +641,15 @@ impl BotFsm {
         // 12. Chưa ghi danh: chỉ ghi danh trong HH:00..HH:24
         if clock.minute >= REG_END_MIN {
             self.fsm_state = "WaitNextSlot".into();
-            self.status_text = format!(
-                "Quá giờ ghi danh {:02}:24 — chờ giải {}",
-                clock.hour,
-                next_slot_label_for_types(&selected, clock, true, &champ_mask)
-            );
+            let msg = format!("Quá giờ ghi danh {:02}:24 — chờ giải {}", clock.hour, next_slot_label_for_types(&selected, clock, true, &champ_mask));
+            self.emit_slot_closed_once(&slot, t_type, &msg);
+            self.status_text = msg;
             self.stand_near_npc23(st, now_ms, out_pkts);
             return;
         }
 
         // 13. Ghi danh tại NPC 23 (chọn NPC 23 gần nhất trên Map 52)
         self.tick_register_npc23(st, t_type, &slot, now_ms, out_pkts);
-    }
-
-    fn tick_register_npc23(
-        &mut self,
-        st: &mut SessionState,
-        t_type: usize,
-        slot: &str,
-        now_ms: i64,
-        out_pkts: &mut Vec<Packet>,
-    ) {
-        self.fsm_state = "RegisterNpc23".into();
-        if self.reg_slot_key != slot {
-            self.reg_slot_key = slot.to_string();
-            self.reg_slot_picks = 0;
-            self.last_npc_msg.clear();
-        }
-        let Some((nx, ny)) = find_nearest_npc23(st) else {
-            self.status_text = "Map 52 — chưa thấy NPC Ghi danh [23]".into();
-            return;
-        };
-        let floor_ny = st
-            .map_grid
-            .as_ref()
-            .map(|g| g.find_floor_y(&st.tile_types, nx, ny))
-            .unwrap_or(ny);
-        if (st.cx - nx).abs() > 55 || (st.cy - floor_ny).abs() > 55 {
-            if now_ms - self.last_move_ms >= 220 {
-                self.last_move_ms = now_ms;
-                let _ = teleport_to(st, nx, floor_ny, true, out_pkts);
-            }
-            self.status_text = format!("Đang áp sát NPC Ghi danh ({},{})", nx, floor_ny);
-            return;
-        }
-
-        if let Some(menu) = st.menu.clone() {
-            // Bỏ qua menu lạ còn sót (vd Ôsin [OK / Từ chối]) trước khi mình mở NPC 23
-            if self.npc_open_attempts == 0 && self.menu_steps == 0 {
-                st.menu = None;
-                return;
-            }
-            if now_ms - self.last_menu_pick_ms < 850 {
-                return;
-            }
-            if let Some(idx) = find_dhvt_menu_index(&menu.options, t_type) {
-                self.menu_steps += 1;
-                self.reg_slot_picks = self.reg_slot_picks.saturating_add(1);
-                if self.menu_steps > 6 || self.reg_slot_picks > 6 {
-                    self.attempted_slot = slot.to_string();
-                    st.menu = None;
-                    self.menu_steps = 0;
-                    let note = if self.last_npc_msg.is_empty() {
-                        format!("Không thể ghi danh {} sau {} bước", tournament_name(t_type), self.reg_slot_picks)
-                    } else {
-                        format!("Không thể ghi danh {}: {}", tournament_name(t_type), self.last_npc_msg)
-                    };
-                    self.emit_dhvt_event("register_failed", slot, t_type, &note);
-                    return;
-                }
-                self.last_menu_pick_ms = now_ms;
-                self.last_open_npc_ms = now_ms;
-                self.npc_open_attempts = 0;
-                st.menu = None;
-                out_pkts.push(tx::confirm_menu(menu.npc_id, idx as i8));
-                self.status_text = format!("Đang chọn \"{}\" tại NPC 23", menu.options[idx]);
-                return;
-            }
-            // Không tìm thấy dòng phù hợp
-            let opts = menu.options.join(" | ");
-            st.menu = None;
-            self.attempted_slot = slot.to_string();
-            self.menu_steps = 0;
-            self.emit_dhvt_event(
-                "register_failed",
-                slot,
-                t_type,
-                &format!("Menu NPC 23 không có {}: {}", tournament_name(t_type), opts),
-            );
-            return;
-        }
-
-        if now_ms - self.last_menu_pick_ms < 2200 {
-            return;
-        }
-        if now_ms - self.last_open_npc_ms >= 3200 {
-            if self.npc_open_attempts >= 5 {
-                self.npc_open_attempts = 0;
-                self.attempted_slot = slot.to_string();
-                self.emit_dhvt_event("register_failed", slot, t_type, "NPC 23 không phản hồi sau 5 lần mở -> bỏ khung");
-                return;
-            }
-            self.npc_open_attempts += 1;
-            self.last_open_npc_ms = now_ms;
-            self.menu_steps = 0;
-            out_pkts.push(tx::open_menu(NPC_GHI_DANH));
-            self.status_text = format!("Đang mở NPC Ghi danh (lần {})...", self.npc_open_attempts);
-        }
     }
 
     fn handle_captcha(&mut self, st: &mut SessionState, now_ms: i64, out_pkts: &mut Vec<Packet>) -> bool {

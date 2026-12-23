@@ -177,9 +177,11 @@ func StartGame(spec LaunchSpec) (LaunchResult, error) {
 
 	profilePath := filepath.Join(spec.RuntimeDir, fmt.Sprintf("profile_%s.json", sanitizeFile(spec.Account.ID)))
 	profileWrap := map[string]interface{}{
-		"server":    spec.Account.Server,
-		"dhvt_role": model.NormalizeRole(spec.DhvtRole),
-		"settings":  spec.Settings,
+		"server":          spec.Account.Server,
+		"dhvt_role":       model.NormalizeRole(spec.DhvtRole),
+		"champion_days":   model.ChampionDaysStringMap(spec.Account, spec.Settings.TournamentType),
+		"registered_slot": spec.Account.RegisteredSlot,
+		"settings":        spec.Settings,
 	}
 	if b, err := json.Marshal(profileWrap); err == nil {
 		_ = os.WriteFile(profilePath, b, 0o600)

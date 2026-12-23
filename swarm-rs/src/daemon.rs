@@ -36,6 +36,10 @@ enum DaemonOp {
         #[serde(default = "default_role")]
         dhvt_role: String,
         #[serde(default)]
+        champion_days: HashMap<String, String>,
+        #[serde(default)]
+        registered_slot: String,
+        #[serde(default)]
         settings: DhvtSettings,
     },
     #[serde(rename = "stop")]
@@ -99,6 +103,8 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
                 proxy,
                 hub_port,
                 dhvt_role,
+                champion_days,
+                registered_slot,
                 settings,
             } => {
                 if let Some(prev) = active.lock().await.remove(&account_id) {
@@ -126,7 +132,7 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
                 } else {
                     base_proxy.masked_label()
                 };
-                let profile = DhvtProfile { server, dhvt_role, settings };
+                let profile = DhvtProfile { server, dhvt_role, champion_days, registered_slot, settings };
                 let cfg = SessionConfig {
                     account_id: account_id.clone(),
                     cred: AccountCred { username, password },

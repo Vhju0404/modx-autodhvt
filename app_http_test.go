@@ -162,4 +162,33 @@ func TestHTTPBootstrapAccountsRolesAndProxies(t *testing.T) {
 	if boot2.Summary.Schedule.TournamentName != "Nhi đồng, Siêu cấp 1, Ngoại hạng" {
 		t.Fatalf("expected multi-tournament name, got %q", boot2.Summary.Schedule.TournamentName)
 	}
+
+	// 9. Verify auto_schedule_enabled + wake_before_min contract (including explicit false and 0)
+	gotCfg.AutoScheduleEnabled = false
+	gotCfg.WakeBeforeMin = 0
+	saveBody2, _ := json.Marshal(gotCfg)
+	req10 := httptest.NewRequest(http.MethodPost, "/api/settings/save", bytes.NewReader(saveBody2))
+	rec10 := httptest.NewRecorder()
+	h.ServeHTTP(rec10, req10)
+	if rec10.Code != 200 {
+		t.Fatalf("settings/save auto_schedule=false status=%d", rec10.Code)
+	}
+	got2 := st.GetSettings()
+	if got2.AutoScheduleEnabled || got2.WakeBeforeMin != 0 {
+		t.Fatalf("expected auto_schedule=false wake_before=0, got %v / %d", got2.AutoScheduleEnabled, got2.WakeBeforeMin)
+	}
+
+	gotCfg.AutoScheduleEnabled = true
+	gotCfg.WakeBeforeMin = 99 // must clamp to 15
+	saveBody3, _ := json.Marshal(gotCfg)
+	req11 := httptest.NewRequest(http.MethodPost, "/api/settings/save", bytes.NewReader(saveBody3))
+	rec11 := httptest.NewRecorder()
+	h.ServeHTTP(rec11, req11)
+	if rec11.Code != 200 {
+		t.Fatalf("settings/save auto_schedule=true status=%d", rec11.Code)
+	}
+	got3 := st.GetSettings()
+	if !got3.AutoScheduleEnabled || got3.WakeBeforeMin != 15 {
+		t.Fatalf("expected auto_schedule=true wake_before clamped to 15, got %v / %d", got3.AutoScheduleEnabled, got3.WakeBeforeMin)
+	}
 }

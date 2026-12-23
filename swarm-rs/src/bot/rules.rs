@@ -139,6 +139,25 @@ pub fn is_slot_hour(t_type: usize, hour: u8) -> bool {
     TOURNAMENT_HOURS[t_type.min(4)].contains(&hour)
 }
 
+/// Kiểm tra có đang trong cửa sổ bật sớm trước giờ mở ĐK của 1 giải đã chọn (vd 11:58 cho khung 12:00) hay không.
+pub fn is_pre_wake_for_selected(
+    types: &[usize],
+    clock: WallClock,
+    wake_before_min: u8,
+    skip_today_types: &[bool; 5],
+) -> Option<(u8, usize)> {
+    let wb = wake_before_min.min(15);
+    if wb == 0 || clock.minute < 60u8.saturating_sub(wb) {
+        return None;
+    }
+    let next_h = (clock.hour + 1) % 24;
+    let t = active_tournament_for_hour(types, next_h)?;
+    if next_h > clock.hour && skip_today_types[t.min(4)] {
+        return None;
+    }
+    Some((next_h, t))
+}
+
 pub fn active_tournament_for_hour(types: &[usize], hour: u8) -> Option<usize> {
     for &t in types {
         let idx = t.min(4);
@@ -228,17 +247,31 @@ pub fn next_slot_label(t_type: usize, clock: WallClock) -> String {
     format!("{:02}:00 ngày mai", hours[0])
 }
 
-/// Tìm dòng menu thích hợp tại NPC 23 Ghi danh: ưu tiên tên giải -> nút Đăng ký -> Xác nhận.
+/// Kiểm tra menu NPC 23 có dòng "Hủy đăng ký" hay không (TeaMobi chỉ hiện khi acc ĐÃ ghi danh khung này rồi).
+pub fn menu_shows_already_registered(options: &[String]) -> bool {
+    options.iter().any(|opt| {
+        let f = fold_vi(opt);
+        f.contains("huydangky") || f.contains("huydangki") || f.contains("huyghidanh")
+    })
+}
+
+/// Tìm dòng menu thích hợp tại NPC 23 Ghi danh: ưu tiên tên giải -> nút Đăng ký -> Xác nhận (TUYỆT ĐỐI tránh "Hủy đăng ký").
 pub fn find_dhvt_menu_index(options: &[String], t_type: usize) -> Option<usize> {
     let key = TOURNAMENT_MENU_KEYS[t_type.min(4)];
     for (i, opt) in options.iter().enumerate() {
         let f = fold_vi(opt);
+        if f.contains("huydangky") || f.contains("huydangki") || f.contains("huyghidanh") {
+            continue;
+        }
         if f.contains(key) {
             return Some(i);
         }
     }
     for (i, opt) in options.iter().enumerate() {
         let f = fold_vi(opt);
+        if f.contains("huydangky") || f.contains("huydangki") || f.contains("huyghidanh") {
+            continue;
+        }
         if f.contains("dangky") || f.contains("dangki") || f.contains("thamgiagiai") || f.contains("ghidanh") {
             return Some(i);
         }
@@ -322,13 +355,19 @@ pub fn classify_server_text_for_type(
         }
         return DhvtTextSignal::None;
     }
-    if f.contains("vodichgiaiganday") || (f.contains("davodich") && f.contains("ganday")) {
+    if f.contains("vodichgiaiganday")
+        || (f.contains("davodich") && f.contains("ganday"))
+        || f.contains("chucmungbandavodich")
+        || f.contains("bandavodichgiai")
+    {
         return DhvtTextSignal::ChampionToday;
     }
-    if f.contains("dangkythanhcong")
-        || f.contains("dangkithanhcong")
-        || f.contains("dadangky")
-        || f.contains("dadangki")
+    if !f.contains("huydangky")
+        && !f.contains("huydangki")
+        && (f.contains("dangkythanhcong")
+            || f.contains("dangkithanhcong")
+            || f.contains("dadangky")
+            || f.contains("dadangki"))
     {
         return DhvtTextSignal::RegisteredOk;
     }
@@ -353,6 +392,9 @@ pub fn classify_server_text_for_type(
             || f.contains("dahetgio")
             || f.contains("hetgiodangky")
             || f.contains("hetgiodangki")
+            || f.contains("giaidaubihuy")
+            || f.contains("huygiaidau")
+            || f.contains("khongduthisinh")
             || (f.contains("baotri") && f.contains("phut"))
         {
             return DhvtTextSignal::RegisterFailed;

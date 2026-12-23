@@ -116,6 +116,28 @@ namespace Mod.Dhvt
                 && DhvtRules.ClassifyServerText("Chào mừng [Bạn chỉ có thể tham gia giải Ngoại hạng và Siêu hạng]", false, "HeroA", 1) == DhvtTextSignal.RegisterFailed
                 && DhvtRules.ClassifyServerText("Chào mừng [Bạn chỉ có thể tham gia giải Ngoại hạng và Siêu hạng]", false, "HeroA", 4) == DhvtTextSignal.None;
             check("DHVT: Multi-tournament chon nhieu giai + bat thieu ngoc + SM", multiOk);
+
+            // 14. Auto-schedule ON/OFF contract: pre-wake Map 52, champion_days sync, champion personal vs broadcast
+            var cfgSched = new DhvtConfig();
+            cfgSched.ApplyJson("{\"champion_days\":{\"1\":\"2026-12-24\"},\"settings\":{\"tournament_types\":[1,4],\"auto_schedule_enabled\":true,\"wake_before_min\":2,\"go_map52_early\":false}}");
+            bool[] mask = new bool[5];
+            mask[1] = true;
+            DateTime dt2158 = new DateTime(2026, 12, 24, 21, 58, 0);
+            DateTime dt1258 = new DateTime(2026, 12, 24, 12, 58, 0);
+            bool sched14Ok = cfgSched.AutoScheduleEnabled && cfgSched.WakeBeforeMin == 2
+                && cfgSched.ChampionDays.TryGetValue(1, out string cd1) && cd1 == "2026-12-24"
+                && DhvtRules.IsPreWakeForSelected(new[] { 1, 4 }, dt2158, 2, mask)
+                && !DhvtRules.IsPreWakeForSelected(new[] { 1, 4 }, dt1258, 2, mask)
+                && DhvtRules.ClassifyServerText("Chúc mừng bạn đã vô địch giải Ngoại hạng", false, "HeroA", 4) == DhvtTextSignal.ChampionToday
+                && DhvtRules.ClassifyServerText("Chúc mừng Goku đã vô địch giải Ngoại hạng", false, "HeroA", 4) == DhvtTextSignal.None
+                && DhvtRules.ClassifyServerText("Giải đấu bị hủy vì không đủ thí sinh", false, "HeroA", 4) == DhvtTextSignal.RegisterFailed;
+            check("DHVT: Auto-schedule pre-wake + champion_days + bat vo dich ca nhan", sched14Ok);
+
+            // 15. Chan bam nham "Huy dang ky" khi da ghi danh truoc do + khong coi "huy dang ky thanh cong" la RegisteredOk
+            bool cancelGuardOk = DhvtRules.MenuShowsAlreadyRegistered(new[] { "Thông tin", "Hủy đăng ký", "Siêu hạng" })
+                && DhvtRules.FindDhvtMenuIndex(new[] { "Thông tin", "Hủy đăng ký", "Đóng" }, 4) == -1
+                && DhvtRules.ClassifyServerText("Bạn đã hủy đăng ký thành công", false, "HeroA", 4) == DhvtTextSignal.None;
+            check("DHVT: Chan bam nham Huy dang ky va phan loai chuan", cancelGuardOk);
         }
     }
 }

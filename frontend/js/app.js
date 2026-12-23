@@ -23,14 +23,16 @@
     renderAll();
   }
 
-  // Đếm ngược đồng hồ lên đài mượt từng giây giữa các nhịp SSE
+  // Đếm ngược đồng hồ lên đài & đồng hồ hẹn giờ từng acc mượt từng giây giữa các nhịp SSE
   setInterval(() => {
     const sched = state.summary && state.summary.schedule;
-    if (!sched || !lastScheduleSyncMs) return;
-    const elapsed = Math.floor((Date.now() - lastScheduleSyncMs) / 1000);
-    if (elapsed > 0 && sched.countdown_sec > 0) {
-      Render.scheduleBanner({ ...sched, countdown_sec: Math.max(0, sched.countdown_sec - elapsed) });
+    if (sched && lastScheduleSyncMs) {
+      const elapsed = Math.floor((Date.now() - lastScheduleSyncMs) / 1000);
+      if (elapsed > 0 && sched.countdown_sec > 0) {
+        Render.scheduleBanner({ ...sched, countdown_sec: Math.max(0, sched.countdown_sec - elapsed) }, state.settings);
+      }
     }
+    Render.updateWakeCountdowns();
   }, 1000);
 
   async function refresh() {
@@ -62,10 +64,14 @@
       if (Number.isFinite(v) && v >= 0 && v <= 4) tours.push(v);
     });
     tours.sort((a, b) => a - b);
+    const rawWake = parseInt(document.getElementById("qWakeBefore").value, 10);
+    const wakeBefore = Number.isFinite(rawWake) ? Math.max(0, Math.min(15, rawWake)) : 2;
     return {
       ...state.settings,
       tournament_type: tours.length ? tours[0] : 4,
       tournament_types: tours,
+      auto_schedule_enabled: document.getElementById("qAutoSchedule").checked,
+      wake_before_min: wakeBefore,
       after_loss_mode: document.getElementById("qAfterLoss").value || "next_slot",
       stop_on_task20_done: document.getElementById("qStopTask20").checked,
       go_map52_early: document.getElementById("qGoMap52Early").checked,
@@ -192,6 +198,17 @@
 
   document.getElementById("btnSaveDhvtQuick").onclick = () => saveSettings("Đã lưu & đồng bộ giải ĐHVT xuống mọi tab");
   document.getElementById("btnSaveSettings").onclick = () => saveSettings("Đã lưu toàn bộ cài đặt");
+  const elAutoSched = document.getElementById("qAutoSchedule");
+  if (elAutoSched) {
+    elAutoSched.addEventListener("change", () => {
+      Render.syncScheduleBarStyle();
+      saveSettings(elAutoSched.checked ? "Đã BẬT hẹn giờ ON/OFF theo khung" : "Đã TẮT hẹn giờ (chế độ treo 24/7)");
+    });
+  }
+  const elWakeBefore = document.getElementById("qWakeBefore");
+  if (elWakeBefore) {
+    elWakeBefore.addEventListener("change", () => saveSettings("Đã cập nhật phút bật sớm trước giờ ĐK"));
+  }
   document.querySelectorAll(".tour-chk").forEach(cb => {
     cb.addEventListener("change", () => Render.syncTourChipStyles());
   });
@@ -240,14 +257,26 @@
     try { await API.post("/api/accounts/set_role", { ids, role: "feeder" }); API.toast(`Đã đặt ${ids.length} acc làm 🛡️ Acc Kẹp`); }
     catch (e) { API.toast(e.message, true); }
   };
+  function toastStartResult(r, modeLabel) {
+    const st = r.started || 0;
+    const sl = r.sleeping || 0;
+    if (sl > 0 && st === 0) {
+      API.toast(`Đã hẹn giờ ${sl} acc (OFF) — bật lại: ${r.next_wake_label || "đúng khung kế tiếp"}`);
+    } else if (sl > 0 && st > 0) {
+      API.toast(`Đã mở ${st} acc (${modeLabel}) · hẹn giờ ${sl} acc`);
+    } else {
+      API.toast(`Đã mở ${st} acc (${modeLabel})`);
+    }
+  }
+
   document.getElementById("btnStartSelHidden").onclick = async () => {
     const ids = getSelected(); if (!ids.length) return;
-    try { const r = await API.post("/api/accounts/start", { ids, headless: true }); API.toast(`Đã mở ${r.started} acc (Ẩn Rust)`); }
+    try { const r = await API.post("/api/accounts/start", { ids, headless: true }); toastStartResult(r, "Ẩn Rust"); }
     catch (e) { API.toast(e.message, true); }
   };
   document.getElementById("btnStartSelVisible").onclick = async () => {
     const ids = getSelected(); if (!ids.length) return;
-    try { const r = await API.post("/api/accounts/start", { ids, headless: false }); API.toast(`Đã mở ${r.started} acc (Hiện C#)`); }
+    try { const r = await API.post("/api/accounts/start", { ids, headless: false }); toastStartResult(r, "Hiện C#"); }
     catch (e) { API.toast(e.message, true); }
   };
   document.getElementById("btnStopSel").onclick = async () => {
@@ -289,8 +318,9 @@
     if (!btn) return;
     const act = btn.dataset.act, id = btn.dataset.id;
     try {
-      if (act === "start-hidden") { await API.post("/api/accounts/start", { ids: [id], headless: true }); }
-      else if (act === "start-visible") { await API.post("/api/accounts/start", { ids: [id], headless: false }); }
+      if (act === "start-hidden") { const r = await API.post("/api/accounts/start", { ids: [id], headless: true }); toastStartResult(r, "Ẩn Rust"); }
+      else if (act === "start-visible") { const r = await API.post("/api/accounts/start", { ids: [id], headless: false }); toastStartResult(r, "Hiện C#"); }
+      else if (act === "force-start") { await API.post("/api/accounts/start", { ids: [id], headless: btn.dataset.hl === "1", force_now: true }); API.toast("Đã bật ngay tài khoản (bỏ qua giờ hẹn ngủ)"); }
       else if (act === "stop") { await API.post("/api/accounts/stop", { ids: [id] }); }
       else if (act === "reset") { await API.post("/api/accounts/reset_progress", { ids: [id] }); API.toast("Đã reset tiến độ acc"); }
       else if (act === "edit") { const found = (state.rows || []).find(r => r.account.id === id); openAccModal(found ? found.account : null); }

@@ -125,27 +125,46 @@ func (a *App) BuildHandler() http.Handler {
 		var req struct {
 			IDs      []string `json:"ids"`
 			Headless *bool    `json:"headless"`
+			ForceNow bool     `json:"force_now"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, 400, "JSON không hợp lệ")
 			return
 		}
 		started := 0
+		sleeping := 0
+		var nextWakeLabel string
 		var lastErr string
 		if len(req.IDs) == 1 {
-			if err := a.mgr.StartAccount(req.IDs[0], req.Headless); err != nil {
+			stNow, slNow, lbl, err := a.mgr.ArmAccountOrStart(req.IDs[0], req.Headless, req.ForceNow)
+			if err != nil {
 				lastErr = err.Error()
 			} else {
-				started = 1
+				if stNow {
+					started = 1
+				}
+				if slNow {
+					sleeping = 1
+					nextWakeLabel = lbl
+				}
 			}
 		} else if len(req.IDs) > 1 {
-			// Mở acc đầu ngay để kiểm tra lỗi tức thì, các acc kế giãn theo StaggerMs chống sốc IP
+			// Mở/hẹn acc đầu ngay để kiểm tra lỗi tức thì, các acc kế giãn theo StaggerMs nếu cần mở ngay
 			firstIdx := -1
 			for idx, id := range req.IDs {
-				if err := a.mgr.StartAccount(id, req.Headless); err != nil {
+				stNow, slNow, lbl, err := a.mgr.ArmAccountOrStart(id, req.Headless, req.ForceNow)
+				if err != nil {
 					lastErr = err.Error()
 				} else {
-					started++
+					if stNow {
+						started++
+					}
+					if slNow {
+						sleeping++
+						if nextWakeLabel == "" {
+							nextWakeLabel = lbl
+						}
+					}
 					firstIdx = idx
 					break
 				}
@@ -157,20 +176,43 @@ func (a *App) BuildHandler() http.Handler {
 					stagger = 800
 				}
 				hl := req.Headless
-				go func() {
+				force := req.ForceNow
+				if sleeping > 0 && started == 0 {
+					// Tất cả đang ngoài khung giờ -> hẹn giờ đồng bộ tức thì, không cần sleep stagger
 					for _, id := range rest {
-						time.Sleep(time.Duration(stagger) * time.Millisecond)
-						_ = a.mgr.StartAccount(id, hl)
+						stNow, slNow, lbl, err := a.mgr.ArmAccountOrStart(id, hl, force)
+						if err != nil {
+							lastErr = err.Error()
+						} else {
+							if stNow {
+								started++
+							}
+							if slNow {
+								sleeping++
+								if nextWakeLabel == "" {
+									nextWakeLabel = lbl
+								}
+							}
+						}
 					}
-				}()
-				started += len(rest)
+				} else {
+					go func() {
+						for _, id := range rest {
+							time.Sleep(time.Duration(stagger) * time.Millisecond)
+							_, _, _, _ = a.mgr.ArmAccountOrStart(id, hl, force)
+						}
+					}()
+					started += len(rest)
+				}
 			}
 		}
-		if started == 0 && lastErr != "" {
+		if started == 0 && sleeping == 0 && lastErr != "" {
 			writeErr(w, 400, lastErr)
 			return
 		}
-		writeJSON(w, 200, map[string]interface{}{"ok": true, "started": started, "warning": lastErr})
+		writeJSON(w, 200, map[string]interface{}{
+			"ok": true, "started": started, "sleeping": sleeping, "next_wake_label": nextWakeLabel, "warning": lastErr,
+		})
 	})
 
 	mux.HandleFunc("/api/accounts/stop", func(w http.ResponseWriter, r *http.Request) {

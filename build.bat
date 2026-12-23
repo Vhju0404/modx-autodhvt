@@ -6,13 +6,20 @@ if exist "%USERPROFILE%\sdk\go1.20.14\bin\go.exe" set "GO_BIN=%USERPROFILE%\sdk\
 set "CARGO_TC="
 rustup toolchain list 2>nul | findstr /i "1.77.2" >nul && set "CARGO_TC=+1.77.2"
 
-echo [1/3] Build Rust IOCP Swarm (game\nro-swarm.exe)...
+echo [1/3] Build Rust IOCP Swarm (game\nro-swarm.exe - pure msvcrt.dll Win 2012 R2+)...
+if exist "C:\Tools\mingw64\bin" set "PATH=C:\Tools\mingw64\bin;%PATH%"
 pushd swarm-rs
-set RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=/src --remap-path-prefix=%USERPROFILE%\.cargo=/cargo
+set RUSTFLAGS=-C link-self-contained=yes --remap-path-prefix=%USERPROFILE%=/src --remap-path-prefix=%USERPROFILE%\.cargo=/cargo
 cargo %CARGO_TC% test || exit /b 1
 cargo %CARGO_TC% build --release || exit /b 1
 copy /y target\release\nro-swarm.exe ..\game\nro-swarm.exe >nul
 popd
+where objdump >nul 2>&1 && (
+  objdump -p game\nro-swarm.exe | findstr /I "api-ms-win- ProcessPrng bcryptprimitives WaitOnAddress" >nul && (
+    echo ERROR: game\nro-swarm.exe contains non-Win2012R2 import!
+    exit /b 1
+  )
+)
 
 echo [2/3] Build C# .NET 10 Client (game\NroClient250.exe)...
 pushd client

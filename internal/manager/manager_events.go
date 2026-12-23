@@ -7,7 +7,6 @@ import (
 
 	"auto-dhvt/internal/desktop"
 	"auto-dhvt/internal/model"
-	"auto-dhvt/internal/notify"
 	"auto-dhvt/internal/socket"
 )
 
@@ -53,15 +52,17 @@ func (m *Manager) onHello(accountID, username string, pid int, _ string) {
 		desktop.SetWindowTitle(hwndForTitle, titleForWindow)
 	}
 
-	// Đẩy ngay config + vai trò ĐHVT cho acc
+	// Đẩy ngay config + vai trò ĐHVT + lịch vô địch từng giải cho acc
 	if acc, ok := m.store.GetAccountWithPassword(accountID); ok {
 		cfg := m.store.GetSettings()
 		_ = m.hub.Send(accountID, socket.ServerCmd{
 			Cmd: "config_sync",
 			Data: map[string]interface{}{
-				"server":    acc.Server,
-				"dhvt_role": model.NormalizeRole(acc.DhvtRole),
-				"settings":  cfg,
+				"server":          acc.Server,
+				"dhvt_role":       model.NormalizeRole(acc.DhvtRole),
+				"champion_days":   model.ChampionDaysStringMap(acc, cfg.TournamentType),
+				"registered_slot": acc.RegisteredSlot,
+				"settings":        cfg,
 			},
 		})
 	}
@@ -139,7 +140,7 @@ func (m *Manager) onDhvtEvent(accountID string, r socket.DhvtEventPayload) {
 	switch r.Kind {
 	case "registered", "round_win", "champion", "task20_done":
 		lvl = "ok"
-	case "register_failed", "round_loss":
+	case "register_failed", "round_loss", "slot_closed":
 		lvl = "warn"
 	}
 	msg := strings.TrimSpace(r.Message)
@@ -147,6 +148,7 @@ func (m *Manager) onDhvtEvent(accountID string, r socket.DhvtEventPayload) {
 		msg = fmt.Sprintf("ĐHVT [%s] vòng %d (%dW/%dL)", r.Kind, r.Round, r.Wins, r.Losses)
 	}
 	m.addLog(lvl, accountID, username, msg)
+	m.onSlotTerminalEvent(accountID, r.Kind, r.Slot, r.TournamentType)
 	m.notifyUI()
 }
 
@@ -156,6 +158,19 @@ func (m *Manager) onAccountDone(accountID string, d socket.AccountDonePayload) {
 		note = fmt.Sprintf("Hoàn tất ĐHVT (%d thắng · %d thua · %s)", d.Wins, d.Losses, d.Reason)
 	}
 	m.store.MarkAccountDone(accountID, d.CharID, d.CharName, d.Reason, note)
+	m.mu.Lock()
+	delete(m.scheduled, accountID)
+	delete(m.scheduledHeadless, accountID)
+	delete(m.manualOverride, accountID)
+	delete(m.sleepGraceUntil, accountID)
+	delete(m.sleepGraceReason, accountID)
+	if rt := m.runtimes[accountID]; rt != nil {
+		rt.Scheduled = false
+		rt.Sleeping = false
+		rt.NextWakeAt = 0
+		rt.NextWakeSlot = ""
+	}
+	m.mu.Unlock()
 
 	acc, _ := m.store.GetAccountWithPassword(accountID)
 	cfg := m.store.GetSettings()
@@ -195,6 +210,9 @@ func (m *Manager) onEvent(accountID string, e socket.EventPayload) {
 	case "fatal_error":
 		m.mu.Lock()
 		m.batchFailRounds[accountID] = maxBatchFailRounds
+		m.fatalBlocked[accountID] = true
+		delete(m.scheduled, accountID)
+		delete(m.scheduledHeadless, accountID)
 		m.mu.Unlock()
 		m.store.SetAccountStatusNote(accountID, "Lỗi đăng nhập: "+e.Message)
 		m.addLog("err", accountID, acc.Username, "Lỗi dừng acc: "+e.Message)
@@ -233,7 +251,7 @@ func (m *Manager) onSwarmSessionStopped(accountID, reason string) {
 		rt.Running = false
 		rt.Connected = false
 		rt.PID = 0
-		if strings.TrimSpace(reason) != "" {
+		if !rt.Sleeping && strings.TrimSpace(reason) != "" {
 			rt.StatusText = reason
 		}
 	}
@@ -241,6 +259,9 @@ func (m *Manager) onSwarmSessionStopped(accountID, reason string) {
 	fatalAuth := strings.HasPrefix(strings.TrimSpace(reason), "FatalAuth(")
 	if fatalAuth {
 		m.batchFailRounds[accountID] = maxBatchFailRounds
+		m.fatalBlocked[accountID] = true
+		delete(m.scheduled, accountID)
+		delete(m.scheduledHeadless, accountID)
 	} else if wasDesired && !completedCleanly {
 		m.batchFailRounds[accountID]++
 		cd := model.NowMs() + 15_000
@@ -344,13 +365,13 @@ func (m *Manager) sweepRuntimes() {
 
 	for _, id := range deadIDs {
 		m.rotateStickySessionForAccount(id)
-		m.StopAccount(id, "Tiến trình đã thoát")
+		m.stopSessionKeepSchedule(id, "Tiến trình đã thoát")
 	}
 	for _, id := range stuckIDs {
 		m.rotateStickySessionForAccount(id)
 		acc, _ := m.store.GetAccountWithPassword(id)
 		m.addLog("warn", id, acc.Username, fmt.Sprintf("Không có nhịp phản hồi quá %ds — tự tắt & xoay phiên proxy", cfg.CheckLagSec))
-		m.StopAccount(id, "Timeout không phản hồi")
+		m.stopSessionKeepSchedule(id, "Timeout không phản hồi")
 	}
 	if changed {
 		m.notifyUI()
@@ -358,7 +379,7 @@ func (m *Manager) sweepRuntimes() {
 }
 
 func (m *Manager) batchLoop() {
-	tk := time.NewTicker(1500 * time.Millisecond)
+	tk := time.NewTicker(1000 * time.Millisecond)
 	defer tk.Stop()
 	for {
 		select {
@@ -368,128 +389,6 @@ func (m *Manager) batchLoop() {
 			m.tickBatch()
 		case <-tk.C:
 			m.tickBatch()
-		}
-	}
-}
-
-func (m *Manager) tickBatch() {
-	now := model.NowMs()
-	cfg := m.store.GetSettings()
-	accs := m.store.GetAccounts()
-	accByID := make(map[string]model.Account, len(accs))
-	for _, a := range accs {
-		accByID[a.ID] = a
-	}
-
-	m.mu.RLock()
-	running := m.batchRunning
-	headless := m.batchHeadless
-	activeCount := 0
-	runningByIP := make(map[string]int)
-	runningMap := make(map[string]bool, len(m.runtimes))
-	for id, rt := range m.runtimes {
-		if rt.Running {
-			activeCount++
-			runningMap[id] = true
-			if a, ok := accByID[id]; ok {
-				bkt := m.ipBucketForBatch(a, cfg)
-				runningByIP[bkt]++
-			}
-		}
-	}
-	cooldownSnap := make(map[string]int64, len(m.batchCooldownUntil))
-	for id, until := range m.batchCooldownUntil {
-		cooldownSnap[id] = until
-	}
-	failRoundsSnap := make(map[string]int, len(m.batchFailRounds))
-	for id, cnt := range m.batchFailRounds {
-		failRoundsSnap[id] = cnt
-	}
-	m.mu.RUnlock()
-	if !running {
-		return
-	}
-
-	maxPerIP := cfg.MaxAccPerProxy
-	if maxPerIP <= 0 {
-		maxPerIP = 5
-	}
-	homeCap := maxHomeConcurrent
-	if maxPerIP < homeCap {
-		homeCap = maxPerIP
-	}
-
-	var nextIDs []string
-	pendingTotal := 0
-	queuedByIP := make(map[string]int)
-	for _, a := range accs {
-		if !a.Enabled || a.DhvtDone {
-			continue
-		}
-		if failRoundsSnap[a.ID] >= maxBatchFailRounds {
-			continue
-		}
-		pendingTotal++
-		if runningMap[a.ID] {
-			continue
-		}
-		if until := cooldownSnap[a.ID]; until > now {
-			continue
-		}
-		if activeCount+len(nextIDs) >= cfg.MaxTabs {
-			continue
-		}
-		bkt := m.ipBucketForBatch(a, cfg)
-		if bkt == "home" {
-			if runningByIP[bkt]+queuedByIP[bkt] >= homeCap {
-				continue
-			}
-		} else if !strings.HasPrefix(bkt, "sticky:") {
-			if runningByIP[bkt]+queuedByIP[bkt] >= maxPerIP {
-				continue
-			}
-		}
-		queuedByIP[bkt]++
-		nextIDs = append(nextIDs, a.ID)
-	}
-
-	if pendingTotal == 0 && activeCount == 0 {
-		m.mu.Lock()
-		m.batchRunning = false
-		m.mu.Unlock()
-		sum := m.GetSummary()
-		doneMsg := fmt.Sprintf("Hoàn tất Batch ĐHVT (%s): %d thắng · %d thua (%d/%d acc xong)",
-			model.TournamentNamesText(cfg.SelectedTournamentTypes()), sum.TotalWins, sum.TotalLosses, sum.DoneAccounts, sum.TotalAccounts)
-		m.addLog("ok", "", "", doneMsg)
-		if cfg.TelegramEnabled && cfg.TelegramToken != "" && cfg.TelegramChatID != "" {
-			go func(tok, chat, txt string) {
-				_ = m.telegram.Send(tok, chat, "", 0, notify.FormatAlert("DONE", "Auto ĐHVT hoàn tất", txt))
-			}(cfg.TelegramToken, cfg.TelegramChatID, doneMsg)
-		}
-		m.notifyUI()
-		return
-	}
-
-	for i, id := range nextIDs {
-		m.mu.RLock()
-		still := m.batchRunning
-		m.mu.RUnlock()
-		if !still {
-			return
-		}
-		h := headless
-		if err := m.StartAccount(id, &h); err != nil {
-			m.mu.Lock()
-			m.batchCooldownUntil[id] = model.NowMs() + 15_000
-			m.mu.Unlock()
-			m.addLog("warn", id, "", "Bỏ qua trong batch: "+err.Error())
-		}
-		if i+1 < len(nextIDs) {
-			select {
-			case <-m.ctx.Done():
-				return
-			case <-time.After(time.Duration(cfg.StaggerMs) * time.Millisecond):
-			}
 		}
 	}
 }

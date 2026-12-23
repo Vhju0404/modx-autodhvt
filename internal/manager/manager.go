@@ -54,6 +54,14 @@ type Manager struct {
 	restarts           map[string]int
 	batchCooldownUntil map[string]int64
 	batchFailRounds    map[string]int
+	fatalBlocked       map[string]bool
+	scheduled          map[string]bool
+	scheduledHeadless  map[string]bool
+	manualOverride     map[string]bool
+	batchSkipped       map[string]bool
+	sleepGraceUntil    map[string]int64
+	sleepGraceReason   map[string]string
+	lastAttemptSlot    map[string]string
 	lastLaunchByIP     map[string]time.Time
 	batchRunning       bool
 	batchHeadless      bool
@@ -64,8 +72,10 @@ type Manager struct {
 	stickySessions map[string]string
 	captchaGate    *captchaGateState
 
-	// Hook tùy chọn cho bài test chaos race (nil trên production).
+	// Hook tùy chọn cho bài test chaos race & DST lịch hẹn (nil trên production).
 	beforeLaunchHook func(accountID string)
+	nowFn            func() time.Time
+	launchOverride   func(accountID string, headless bool) error
 }
 
 func New(st *store.Store, dataDir string, onChange func()) *Manager {
@@ -83,10 +93,19 @@ func New(st *store.Store, dataDir string, onChange func()) *Manager {
 		restarts:           make(map[string]int),
 		batchCooldownUntil: make(map[string]int64),
 		batchFailRounds:    make(map[string]int),
+		fatalBlocked:       make(map[string]bool),
+		scheduled:          make(map[string]bool),
+		scheduledHeadless:  make(map[string]bool),
+		manualOverride:     make(map[string]bool),
+		batchSkipped:       make(map[string]bool),
+		sleepGraceUntil:    make(map[string]int64),
+		sleepGraceReason:   make(map[string]string),
+		lastAttemptSlot:    make(map[string]string),
 		lastLaunchByIP:     make(map[string]time.Time),
 		batchWake:          make(chan struct{}, 1),
 		stickySessions:     make(map[string]string),
 		captchaGate:        newCaptchaGateState(),
+		nowFn:              model.NowVietnam,
 	}
 	m.swarm = desktop.NewSwarmDaemon(m.onSwarmSessionStopped, m.onSwarmCrash)
 	m.swarm.SetStderrHandler(func(line string) {
@@ -177,6 +196,11 @@ func (m *Manager) StartAccount(accountID string, headlessOverride *bool) error {
 	m.sessionGen[accountID]++
 	myGen := m.sessionGen[accountID]
 	m.desiredRun[accountID] = true
+	delete(m.batchSkipped, accountID)
+	delete(m.fatalBlocked, accountID)
+	delete(m.sleepGraceUntil, accountID)
+	delete(m.sleepGraceReason, accountID)
+	isScheduled := m.scheduled[accountID] || m.batchRunning
 	m.runtimes[accountID] = &model.AccountRuntime{
 		AccountID:      accountID,
 		Running:        true,
@@ -186,6 +210,8 @@ func (m *Manager) StartAccount(accountID string, headlessOverride *bool) error {
 		TournamentType: cfg.TournamentType,
 		FSMState:       "Launching",
 		StatusText:     "Đang khởi chạy...",
+		Scheduled:      isScheduled,
+		Sleeping:       false,
 		ActiveProxy:    pxLabel,
 		StartedAt:      now,
 		LastHeartbeat:  now,
@@ -221,16 +247,18 @@ func (m *Manager) StartAccount(accountID string, headlessOverride *bool) error {
 	var title string
 	if headless {
 		req := desktop.SwarmStartReq{
-			AccountID: acc.ID,
-			Username:  acc.Username,
-			Password:  acc.Password,
-			Server:    acc.Server,
-			Host:      sv.Host,
-			Port:      sv.Port,
-			Proxy:     desktop.FormatProxyURI(pxRaw, pxType),
-			HubPort:   m.hub.Port(),
-			DhvtRole:  role,
-			Settings:  cfg,
+			AccountID:      acc.ID,
+			Username:       acc.Username,
+			Password:       acc.Password,
+			Server:         acc.Server,
+			Host:           sv.Host,
+			Port:           sv.Port,
+			Proxy:          desktop.FormatProxyURI(pxRaw, pxType),
+			HubPort:        m.hub.Port(),
+			DhvtRole:       role,
+			ChampionDays:   model.ChampionDaysStringMap(acc, cfg.TournamentType),
+			RegisteredSlot: acc.RegisteredSlot,
+			Settings:       cfg,
 		}
 		pid, err = m.swarm.StartSession(cfg.GameExePath, req)
 	} else {
@@ -316,6 +344,14 @@ func (m *Manager) StopAccount(accountID, reason string) {
 	m.mu.Lock()
 	m.desiredRun[accountID] = false
 	m.sessionGen[accountID]++
+	delete(m.scheduled, accountID)
+	delete(m.scheduledHeadless, accountID)
+	delete(m.manualOverride, accountID)
+	delete(m.sleepGraceUntil, accountID)
+	delete(m.sleepGraceReason, accountID)
+	if m.batchRunning && reason == "Dừng thủ công" {
+		m.batchSkipped[accountID] = true
+	}
 	rt := m.runtimes[accountID]
 	var pid int
 	var headless bool
@@ -325,6 +361,10 @@ func (m *Manager) StopAccount(accountID, reason string) {
 		rt.Running = false
 		rt.Connected = false
 		rt.Paused = false
+		rt.Scheduled = false
+		rt.Sleeping = false
+		rt.NextWakeAt = 0
+		rt.NextWakeSlot = ""
 		rt.PID = 0
 		rt.HWND = 0
 		rt.FSMState = "Stopped"
@@ -353,14 +393,27 @@ func (m *Manager) StopAccount(accountID, reason string) {
 
 func (m *Manager) StopAll() {
 	m.StopBatch()
-	m.mu.RLock()
-	ids := make([]string, 0, len(m.runtimes))
+	m.mu.Lock()
+	ids := make([]string, 0, len(m.runtimes)+len(m.scheduled))
+	seen := make(map[string]bool)
 	for id, rt := range m.runtimes {
-		if rt.Running || m.desiredRun[id] {
+		if rt.Running || rt.Sleeping || m.desiredRun[id] {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	for id := range m.scheduled {
+		if !seen[id] {
 			ids = append(ids, id)
 		}
 	}
-	m.mu.RUnlock()
+	m.scheduled = make(map[string]bool)
+	m.scheduledHeadless = make(map[string]bool)
+	m.manualOverride = make(map[string]bool)
+	m.batchSkipped = make(map[string]bool)
+	m.sleepGraceUntil = make(map[string]int64)
+	m.sleepGraceReason = make(map[string]string)
+	m.mu.Unlock()
 	for _, id := range ids {
 		m.StopAccount(id, "Dừng toàn bộ")
 	}
@@ -383,12 +436,21 @@ func (m *Manager) StartBatch(headless bool) error {
 	m.batchHeadless = headless
 	m.batchCooldownUntil = make(map[string]int64)
 	m.batchFailRounds = make(map[string]int)
+	m.fatalBlocked = make(map[string]bool)
+	m.manualOverride = make(map[string]bool)
+	m.batchSkipped = make(map[string]bool)
+	m.sleepGraceUntil = make(map[string]int64)
+	m.sleepGraceReason = make(map[string]string)
 	m.mu.Unlock()
 	mode := "Chạy Ẩn Rust"
 	if !headless {
 		mode = "Chạy Hiện C#"
 	}
-	m.addLog("ok", "", "", fmt.Sprintf("Bắt đầu chạy %d acc ĐHVT %s (%s · tối đa %d tab)", pendingTotal, model.TournamentNamesText(cfg.SelectedTournamentTypes()), mode, cfg.MaxTabs))
+	schedNote := ""
+	if cfg.AutoScheduleEnabled {
+		schedNote = fmt.Sprintf(" · Hẹn giờ ON/OFF (bật sớm %dp)", cfg.WakeBeforeMin)
+	}
+	m.addLog("ok", "", "", fmt.Sprintf("Bắt đầu chạy %d acc ĐHVT %s (%s · tối đa %d tab%s)", pendingTotal, model.TournamentNamesText(cfg.SelectedTournamentTypes()), mode, cfg.MaxTabs, schedNote))
 	m.wakeBatch()
 	m.notifyUI()
 	return nil
@@ -398,6 +460,17 @@ func (m *Manager) StopBatch() {
 	m.mu.Lock()
 	was := m.batchRunning
 	m.batchRunning = false
+	m.batchSkipped = make(map[string]bool)
+	for id, rt := range m.runtimes {
+		if rt != nil && rt.Sleeping && !m.scheduled[id] {
+			rt.Sleeping = false
+			rt.Scheduled = false
+			rt.NextWakeAt = 0
+			rt.NextWakeSlot = ""
+			rt.FSMState = "Idle"
+			rt.StatusText = "Đã tắt lịch hẹn Batch"
+		}
+	}
 	m.mu.Unlock()
 	if was {
 		m.addLog("warn", "", "", "Đã tắt chế độ xoay vòng Batch")
@@ -415,9 +488,11 @@ func (m *Manager) BroadcastConfig() {
 		_ = m.hub.Send(a.ID, socket.ServerCmd{
 			Cmd: "config_sync",
 			Data: map[string]interface{}{
-				"server":    a.Server,
-				"dhvt_role": model.NormalizeRole(a.DhvtRole),
-				"settings":  cfg,
+				"server":          a.Server,
+				"dhvt_role":       model.NormalizeRole(a.DhvtRole),
+				"champion_days":   model.ChampionDaysStringMap(a, cfg.TournamentType),
+				"registered_slot": a.RegisteredSlot,
+				"settings":        cfg,
 			},
 		})
 	}
@@ -428,20 +503,29 @@ func (m *Manager) NotifyResetProgress(ids []string, all bool) {
 	if all {
 		m.batchCooldownUntil = make(map[string]int64)
 		m.batchFailRounds = make(map[string]int)
+		m.fatalBlocked = make(map[string]bool)
+		m.sleepGraceUntil = make(map[string]int64)
+		m.sleepGraceReason = make(map[string]string)
+		m.lastAttemptSlot = make(map[string]string)
 	} else {
 		for _, id := range ids {
 			delete(m.batchCooldownUntil, id)
 			delete(m.batchFailRounds, id)
+			delete(m.fatalBlocked, id)
+			delete(m.sleepGraceUntil, id)
+			delete(m.sleepGraceReason, id)
+			delete(m.lastAttemptSlot, id)
 		}
 	}
 	m.mu.Unlock()
 	if all {
 		m.hub.Broadcast(socket.ServerCmd{Cmd: "reset_progress"})
-		return
+	} else {
+		for _, id := range ids {
+			_ = m.hub.Send(id, socket.ServerCmd{Cmd: "reset_progress"})
+		}
 	}
-	for _, id := range ids {
-		_ = m.hub.Send(id, socket.ServerCmd{Cmd: "reset_progress"})
-	}
+	m.wakeBatch()
 }
 
 func (m *Manager) ArrangeWindows() int {

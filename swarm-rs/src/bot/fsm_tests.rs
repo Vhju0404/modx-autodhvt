@@ -623,3 +623,75 @@ fn dst_multi_tournament_registers_all_selected_and_handles_gem_fail_and_per_type
         DhvtTextSignal::None
     );
 }
+
+#[test]
+fn dst_auto_schedule_pre_wake_champion_sync_and_slot_closed_event() {
+    let world = dummy_world();
+    let graph = MapGraph::nro_default();
+    let mut st = make_inworld_state(15); // Đồi hoang (ngoài Map 52)
+
+    // 1. go_map52_early=false nhưng auto_schedule_enabled=true, wake_before_min=2 -> 21:58 phải Xmap ra Map 52 ngay!
+    let prof: DhvtProfile = serde_json::from_str(
+        r#"{"dhvt_role":"fighter","champion_days":{"1":"2026-12-24"},"settings":{"tournament_types":[1,4],"go_map52_early":false,"auto_schedule_enabled":true,"wake_before_min":2}}"#,
+    )
+    .unwrap();
+    let mut fsm = BotFsm::new(prof);
+    let mut pkts = Vec::new();
+    let clk_pre = WallClock { year: 2026, month: 12, day: 24, hour: 21, minute: 58, second: 0 };
+    fsm.tick_with_clock(&mut st, &world, &graph, clk_pre, 1_000, &mut pkts);
+    assert_eq!(fsm.fsm_state, "TravelMap52", "pre-wake at 21:58 must immediately Xmap to Map 52");
+
+    // 2. Đã đồng bộ champion_days["1"]="2026-12-24" từ Go -> 13:05 khung Siêu cấp 1 bị bỏ qua, không mở NPC 23
+    let mut st52 = make_inworld_state(MAP_DHVT);
+    let clk_sc1 = WallClock { year: 2026, month: 12, day: 24, hour: 13, minute: 5, second: 0 };
+    pkts.clear();
+    fsm.tick_with_clock(&mut st52, &world, &graph, clk_sc1, 2_000, &mut pkts);
+    assert_eq!(fsm.fsm_state, "WaitNextSlot");
+    assert!(pkts.iter().all(|p| p.cmd != 33), "synced champion_days[1] must skip SC1");
+
+    // 3. Quá 22:25 chưa đăng ký -> phát slot_closed ĐÚNG 1 LẦN để Go tắt acc ngủ
+    let clk_late = WallClock { year: 2026, month: 12, day: 24, hour: 22, minute: 26, second: 0 };
+    fsm.outbound.clear();
+    fsm.tick_with_clock(&mut st52, &world, &graph, clk_late, 3_000, &mut pkts);
+    fsm.tick_with_clock(&mut st52, &world, &graph, clk_late, 4_000, &mut pkts);
+    let closed_cnt = fsm
+        .outbound
+        .iter()
+        .filter(|m| matches!(m, OutboundMsg::DhvtEvent { kind, .. } if kind == "slot_closed"))
+        .count();
+    assert_eq!(closed_cnt, 1, "slot_closed must emit exactly once per slot");
+
+    // 4. Phân biệt câu vô địch cá nhân vs thông báo toàn server
+    assert_eq!(
+        classify_server_text("Chúc mừng bạn đã vô địch giải Ngoại hạng!", false, "HeroTest"),
+        DhvtTextSignal::ChampionToday
+    );
+    assert_eq!(
+        classify_server_text("Chúc mừng Goku đã vô địch giải Ngoại hạng!", false, "HeroTest"),
+        DhvtTextSignal::None
+    );
+    assert_eq!(
+        classify_server_text("Giải đấu bị hủy vì không đủ thí sinh", false, "HeroTest"),
+        DhvtTextSignal::RegisterFailed
+    );
+
+    // 5. Regression thực chiến Super 3: không bao giờ bấm nhầm "Hủy đăng ký" và không nhận "Bạn đã hủy đăng ký thành công" là RegisteredOk
+    assert_eq!(
+        find_dhvt_menu_index(&vec!["Thông tin".into(), "Hủy đăng ký".into(), "Đóng".into()], 4),
+        None
+    );
+    assert_eq!(
+        classify_server_text("Bạn đã hủy đăng ký thành công", false, "HeroTest"),
+        DhvtTextSignal::None
+    );
+    let mut fsm_reg = BotFsm::new(
+        serde_json::from_str::<DhvtProfile>(r#"{"registered_slot":"2026-12-23@23#4","settings":{"tournament_types":[4]}}"#).unwrap(),
+    );
+    assert_eq!(fsm_reg.registered_slot, "2026-12-23@23#4");
+    let mut st_reg = make_inworld_state(MAP_DHVT);
+    let clk23 = WallClock { year: 2026, month: 12, day: 23, hour: 23, minute: 24, second: 0 };
+    pkts.clear();
+    fsm_reg.tick_with_clock(&mut st_reg, &world, &graph, clk23, 5_000, &mut pkts);
+    assert_eq!(fsm_reg.fsm_state, "Registered");
+    assert!(pkts.iter().all(|p| p.cmd != 33), "synced registered_slot must NOT re-open NPC 23");
+}

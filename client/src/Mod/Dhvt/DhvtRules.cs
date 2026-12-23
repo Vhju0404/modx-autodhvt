@@ -86,6 +86,18 @@ namespace Mod.Dhvt
             return list.ToArray();
         }
 
+        public static bool IsPreWakeForSelected(int[] types, DateTime dt, int wakeBeforeMin, bool[] skipTodayTypes)
+        {
+            int wb = System.Math.Clamp(wakeBeforeMin, 0, 15);
+            if (wb <= 0 || dt.Minute < 60 - wb) return false;
+            int nextH = (dt.Hour + 1) % 24;
+            int t = ActiveTournamentForHour(types, nextH);
+            if (t < 0) return false;
+            if (nextH > dt.Hour && skipTodayTypes != null && skipTodayTypes.Length > t && skipTodayTypes[t])
+                return false;
+            return true;
+        }
+
         public static int ActiveTournamentForHour(int[] types, int hour)
         {
             if (types == null) return -1;
@@ -159,15 +171,32 @@ namespace Mod.Dhvt
             return $"{hrs[0]:D2}:00 ngày mai";
         }
 
+        public static bool MenuShowsAlreadyRegistered(string[] options)
+        {
+            if (options == null) return false;
+            for (int i = 0; i < options.Length; i++)
+            {
+                string f = ModConfig.Fold(options[i]);
+                if (f.Contains("huydangky") || f.Contains("huydangki") || f.Contains("huyghidanh"))
+                    return true;
+            }
+            return false;
+        }
+
         public static int FindDhvtMenuIndex(string[] options, int type)
         {
             if (options == null || options.Length == 0) return -1;
             string key = TournamentMenuKeys[System.Math.Clamp(type, 0, 4)];
             for (int i = 0; i < options.Length; i++)
-                if (ModConfig.Fold(options[i]).Contains(key)) return i;
+            {
+                string f = ModConfig.Fold(options[i]);
+                if (f.Contains("huydangky") || f.Contains("huydangki") || f.Contains("huyghidanh")) continue;
+                if (f.Contains(key)) return i;
+            }
             for (int i = 0; i < options.Length; i++)
             {
                 string f = ModConfig.Fold(options[i]);
+                if (f.Contains("huydangky") || f.Contains("huydangki") || f.Contains("huyghidanh")) continue;
                 if (f.Contains("dangky") || f.Contains("dangki") || f.Contains("thamgiagiai") || f.Contains("ghidanh"))
                     return i;
             }
@@ -218,9 +247,11 @@ namespace Mod.Dhvt
             if (onRing && f.Contains("trandaubatdau")) return DhvtTextSignal.MatchStarted;
             if (onRing && f.Contains("doithukietsuc"))
                 return IsExhaustedWinForMe(f, myName) ? DhvtTextSignal.RoundWin : DhvtTextSignal.None;
-            if (f.Contains("vodichgiaiganday") || (f.Contains("davodich") && f.Contains("ganday")))
+            if (f.Contains("vodichgiaiganday") || (f.Contains("davodich") && f.Contains("ganday"))
+                || f.Contains("chucmungbandavodich") || f.Contains("bandavodichgiai"))
                 return DhvtTextSignal.ChampionToday;
-            if (f.Contains("dangkythanhcong") || f.Contains("dangkithanhcong") || f.Contains("dadangky") || f.Contains("dadangki"))
+            if (!f.Contains("huydangky") && !f.Contains("huydangki")
+                && (f.Contains("dangkythanhcong") || f.Contains("dangkithanhcong") || f.Contains("dadangky") || f.Contains("dadangki")))
                 return DhvtTextSignal.RegisteredOk;
             if (!onRing)
             {
@@ -235,6 +266,7 @@ namespace Mod.Dhvt
                     || (f.Contains("thieu") && (f.Contains("vang") || f.Contains("ngoc")))
                     || (f.Contains("hethan") && (f.Contains("dangky") || f.Contains("dangki")))
                     || f.Contains("dahetgio") || f.Contains("hetgiodangky") || f.Contains("hetgiodangki")
+                    || f.Contains("giaidaubihuy") || f.Contains("huygiaidau") || f.Contains("khongduthisinh")
                     || (f.Contains("baotri") && f.Contains("phut")))
                     return DhvtTextSignal.RegisterFailed;
             }

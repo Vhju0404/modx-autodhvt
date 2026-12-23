@@ -51,7 +51,7 @@ async fn main() {
     }
 
     if mode != "daemon" {
-        println!("nro-swarm v1.0.1-beta (MOD X · H TEAM — Auto Đại Hội Võ Thuật IOCP Engine)");
+        println!("nro-swarm v1.0.2-beta (MOD X · H TEAM — Auto Đại Hội Võ Thuật IOCP Engine)");
         println!("  --daemon --assets <res_dir>");
         return;
     }

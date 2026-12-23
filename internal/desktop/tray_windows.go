@@ -32,7 +32,7 @@ var (
 
 const (
 	DefaultWebURL    = "http://127.0.0.1:20341"
-	DefaultTrayTitle = "MOD X - H TEAM - Auto Nhap Code"
+	DefaultTrayTitle = "MOD X - H TEAM - Auto DHVT"
 
 	wmDestroy       = 0x0002
 	wmCommand       = 0x0111
@@ -247,7 +247,7 @@ func showTrayPopupMenu(hwnd uintptr) {
 
 	openLabel := trayCb.OpenUILabel
 	if openLabel == "" {
-		openLabel = "Má»Ÿ báº£ng QLTK (Auto Gom VP)"
+		openLabel = "Mở bảng QLTK (Auto ĐHVT)"
 	}
 	appendMenuText(menu, cmdTrayOpenUI, openLabel)
 	appendMenuText(menu, cmdTrayStopAll, "Dá»«ng toÃ n bá»™ tab game")

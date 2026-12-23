@@ -12,8 +12,8 @@
       <div class="brand">
         <div class="brand-badge">MX</div>
         <div>
-          <div class="brand-title">MOD X · H TEAM — Auto Đại Hội Võ Thuật <span id="appVersion" class="ver-pill">v1.0.1-beta</span></div>
-          <div class="brand-sub">Map 52 → Đấu trường [51] · 5 Giải cố định · Acc Đánh / Acc Kẹp · Tự xong NV 20 · C# .NET 10 &amp; Rust IOCP ~1MB/tab</div>
+          <div class="brand-title">MOD X · H TEAM — Auto Đại Hội Võ Thuật <span id="appVersion" class="ver-pill">v1.0.2-beta</span></div>
+          <div class="brand-sub">Map 52 → Đấu trường [51] · 5 Giải cố định · Tự hẹn giờ ON/OFF theo khung (thua tắt ngay) · Acc Đánh / Acc Kẹp · C# .NET 10 &amp; Rust IOCP ~1MB/tab</div>
         </div>
       </div>
       <div class="top-actions">
@@ -47,6 +47,7 @@
       <div class="stat-card"><span class="stat-k">Tài khoản</span><b id="stTotal">0</b></div>
       <div class="stat-card"><span class="stat-k">Đánh / Kẹp</span><b id="stRoles" class="c-cyan">0 / 0</b></div>
       <div class="stat-card"><span class="stat-k">Đang chạy</span><b id="stRun" class="c-cyan">0</b></div>
+      <div class="stat-card"><span class="stat-k">Hẹn giờ (OFF)</span><b id="stSleep" class="c-amber">0</b></div>
       <div class="stat-card"><span class="stat-k">Đã ghi danh</span><b id="stReg" class="c-amber">0</b></div>
       <div class="stat-card"><span class="stat-k">Trên đài [51]</span><b id="stRing" class="c-green">0</b></div>
       <div class="stat-card"><span class="stat-k">Thắng / Thua</span><b id="stWL" class="c-green">0 / 0</b></div>
@@ -93,11 +94,23 @@
             </div>
           </div>
 
-          <div class="settings-grid" style="grid-template-columns:minmax(240px,360px) 1fr;align-items:end;margin-top:8px">
+          <div class="sched-mode-bar">
+            <label class="chk sched-toggle">
+              <input id="qAutoSchedule" type="checkbox" checked />
+              <span><b>⏰ Tự hẹn giờ Bật/Tắt theo khung</b> <small>(ngoài giờ &amp; khi thua tự tắt acc ngay, hẹn bật lại đúng khung tiếp theo — không treo 24/7)</small></span>
+            </label>
+            <label class="sched-inline-num" title="Tự bật acc sớm trước HH:00 (0–15 phút) để kịp vào game &amp; Xmap ra Map 52">
+              <span>Bật sớm trước ĐK</span>
+              <input id="qWakeBefore" type="number" min="0" max="15" value="2" />
+              <span>phút</span>
+            </label>
+          </div>
+
+          <div class="settings-grid" style="grid-template-columns:minmax(240px,380px) 1fr;align-items:end;margin-top:8px">
             <label>Hành vi khi thua 1 khung giờ
               <select id="qAfterLoss">
-                <option value="next_slot">Chờ khung giờ kế tiếp đăng ký lại (treo 24/7)</option>
-                <option value="stop">Thua là dừng hẳn acc</option>
+                <option value="next_slot">Chờ khung tiếp theo (tự tắt acc nếu bật Hẹn giờ · hoặc chờ Map 52)</option>
+                <option value="stop">Thua là dừng hẳn acc (không đánh khung sau)</option>
               </select>
             </label>
             <div class="check-row" style="margin-top:0;padding-bottom:6px">
@@ -146,6 +159,7 @@
               <select id="filterStatus">
                 <option value="">Tất cả trạng thái</option>
                 <option value="running">Đang chạy</option>
+                <option value="sleeping">💤 Đang hẹn giờ (OFF)</option>
                 <option value="ring">Đang trên đài</option>
                 <option value="done">Đã xong / Dừng</option>
               </select>
@@ -164,7 +178,7 @@
                   <th>Map &amp; Trạng thái FSM</th>
                   <th>Thành tích ĐHVT</th>
                   <th>Proxy / RAM</th>
-                  <th style="width:160px">Thao tác</th>
+                  <th style="width:196px">Thao tác</th>
                 </tr>
               </thead>
               <tbody id="accTableBody"></tbody>
@@ -188,6 +202,7 @@
                   <option value="round_loss">Thua vòng</option>
                   <option value="champion">Vô địch</option>
                   <option value="task20_done">Xong NV 20</option>
+                  <option value="slot_closed">Hết khung</option>
                   <option value="register_failed">Lỗi ghi danh</option>
                 </select>
                 <a class="btn btn-ghost" href="/api/history/export.csv" download>⬇ Xuất CSV</a>

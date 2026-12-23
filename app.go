@@ -13,7 +13,7 @@ import (
 	"auto-dhvt/internal/store"
 )
 
-const AppVersion = "v1.0.1-beta"
+const AppVersion = "v1.0.2-beta"
 
 // App nối tầng Store, Manager đa tab và tầng Web HTTP/SSE QLTK.
 type App struct {
