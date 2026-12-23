@@ -1,4 +1,4 @@
-# MOD X · H TEAM — Auto Đại Hội Võ Thuật (ĐHVT) NRO v1.0.0-beta
+# MOD X · H TEAM — Auto Đại Hội Võ Thuật (ĐHVT) NRO v1.0.1-beta
 
 Tool **Auto Đại Hội Võ Thuật (Map 52 → Đấu trường 51)** kiến trúc Clean-Room 3 tầng (**Bản Thử Nghiệm Beta**):
 - **Go QLTK Web (`ModX_HTeam_AutoDHVT.exe`)**: Web UI `http://127.0.0.1:20341`, Socket IPC `127.0.0.1:20340`, AES-256-GCM vault mã hóa mật khẩu cục bộ, chỉnh nhanh **🚀 Luồng (1–2000)** & **📐 Size (180×120..800×480)** ngay trên thanh đầu, SSE realtime, xuất CSV, báo Telegram.
@@ -6,7 +6,7 @@ Tool **Auto Đại Hội Võ Thuật (Map 52 → Đấu trường 51)** kiến t
 - **Chạy Hiện .NET 10 Win32 (`game\NroClient250.exe`)**: không Unity, EcoRender 4 mức, tự xếp lưới cửa sổ, che tên kín toàn bộ UI + màn chọn server + HUD.
 
 ## Tính năng chính
-1. **Đủ 5 giải cố định theo giờ server VN (UTC+7 cố định, không lệch khi PC/VPS đặt UTC+8 / UTC+0):** Nhi đồng (`8, 14, 18h`), Siêu cấp 1 (`9, 13, 19h`), Siêu cấp 2 (`10, 15, 20h`), Siêu cấp 3 (`11, 16, 21h`), Ngoại hạng (`12, 17, 22, 23h`).
+1. **Tích chọn nhiều giải ĐHVT cùng lúc theo giờ server VN (UTC+7 cố định, không lệch khi PC/VPS đặt UTC+8 / UTC+0):** Nhi đồng (`8, 14, 18h · Ngọc`), Siêu cấp 1 (`9, 13, 19h · Ngọc`), Siêu cấp 2 (`10, 15, 20h · Ngọc`), Siêu cấp 3 (`11, 16, 21h · Ngọc`), Ngoại hạng (`12, 17, 22, 23h · Vàng / NV 20`) — hỗ trợ nút chọn tất cả 5 giải, tự lọc giải không đủ SM/ngọc & chuyển khung kế tiếp.
 2. **Đúng nhịp ĐHVT thực tế + Anti-MKN 25s:** Xmap ra Map 52, tự ghi danh tại NPC 23 gần nhất trong `HH:00–HH:24`, chặn bấm nhầm menu lạ (Ôsin), tự nhích `±24px` mỗi `25s` chống MKN khi đứng chờ, tập kết từ `HH:25`, lên đài Map 51 căn `y=312`, chờ đúng chữ `"Trận đấu bắt đầu"` (tối đa 25s) rồi mới đánh.
 3. **2 vai trò Đánh / Kẹp linh hoạt + Phá hòa Kẹp gặp Kẹp:**
    - **Acc Đánh (`fighter`):** kích 9 chiêu hỗ trợ tích chọn (`TDHS`, `TTNL`, `Đẻ trứng`, `Biến khỉ`, `Khiên`, `DCTT`, `Huýt sáo`, `Thôi miên`, `Trói`) + Namek tự Trị thương 2 pha chuẩn 4 byte (`cmd=-60`, chạy cả Map 52 `<= 85%` lẫn Map 51 `<= 70%`) + ăn đậu + xả combo `attack_char`.

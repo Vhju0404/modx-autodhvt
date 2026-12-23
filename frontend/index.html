@@ -12,7 +12,7 @@
       <div class="brand">
         <div class="brand-badge">MX</div>
         <div>
-          <div class="brand-title">MOD X · H TEAM — Auto Đại Hội Võ Thuật <span id="appVersion" class="ver-pill">v1.0.0</span></div>
+          <div class="brand-title">MOD X · H TEAM — Auto Đại Hội Võ Thuật <span id="appVersion" class="ver-pill">v1.0.1-beta</span></div>
           <div class="brand-sub">Map 52 → Đấu trường [51] · 5 Giải cố định · Acc Đánh / Acc Kẹp · Tự xong NV 20 · C# .NET 10 &amp; Rust IOCP ~1MB/tab</div>
         </div>
       </div>
@@ -76,28 +76,35 @@
             </div>
           </div>
 
-          <div class="settings-grid" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr));margin-top:8px">
-            <label>Giải ĐHVT (Đăng ký HH:00–HH:24 · Lên đài HH:30)
-              <select id="qTournamentType">
-                <option value="0">Nhi đồng (8h, 14h, 18h)</option>
-                <option value="1">Siêu cấp 1 (9h, 13h, 19h)</option>
-                <option value="2">Siêu cấp 2 (10h, 15h, 20h)</option>
-                <option value="3">Siêu cấp 3 (11h, 16h, 21h)</option>
-                <option value="4">Ngoại hạng (12h, 17h, 22h, 23h · NV 20)</option>
-              </select>
-            </label>
+          <div style="margin-top:8px">
+            <div class="tour-head">
+              <div class="mini-label">Chọn các giải ĐHVT tham gia (Đăng ký HH:00–HH:24 · Lên đài HH:30 · Tích nhiều giải):</div>
+              <div class="row-gap">
+                <button id="btnSelectAllTours" type="button" class="btn btn-xs btn-ghost">✓ Chọn tất cả 5 giải</button>
+                <button id="btnSelectOnlyNH" type="button" class="btn btn-xs btn-ghost">Chỉ Ngoại hạng</button>
+              </div>
+            </div>
+            <div id="tournamentChips" class="tour-grid">
+              <label class="tour-chip"><input type="checkbox" class="tour-chk" value="0" /><span><b>Nhi đồng</b><small>8h, 14h, 18h · Ngọc</small></span></label>
+              <label class="tour-chip"><input type="checkbox" class="tour-chk" value="1" /><span><b>Siêu cấp 1</b><small>9h, 13h, 19h · Ngọc</small></span></label>
+              <label class="tour-chip"><input type="checkbox" class="tour-chk" value="2" /><span><b>Siêu cấp 2</b><small>10h, 15h, 20h · Ngọc</small></span></label>
+              <label class="tour-chip"><input type="checkbox" class="tour-chk" value="3" /><span><b>Siêu cấp 3</b><small>11h, 16h, 21h · Ngọc</small></span></label>
+              <label class="tour-chip"><input type="checkbox" class="tour-chk" value="4" /><span><b>Ngoại hạng</b><small>12h, 17h, 22h, 23h · Vàng / NV20</small></span></label>
+            </div>
+          </div>
+
+          <div class="settings-grid" style="grid-template-columns:minmax(240px,360px) 1fr;align-items:end;margin-top:8px">
             <label>Hành vi khi thua 1 khung giờ
               <select id="qAfterLoss">
                 <option value="next_slot">Chờ khung giờ kế tiếp đăng ký lại (treo 24/7)</option>
                 <option value="stop">Thua là dừng hẳn acc</option>
               </select>
             </label>
-          </div>
-
-          <div class="check-row" style="margin-top:8px">
-            <label class="chk"><input id="qStopTask20" type="checkbox" /> Tự dừng khi hoàn tất NV 20.1 ĐHVT</label>
-            <label class="chk"><input id="qGoMap52Early" type="checkbox" /> Đi sẵn ra Map 52 đứng cạnh NPC 23 chờ giờ</label>
-            <label class="chk"><input id="qAutoEatBean" type="checkbox" /> Tự ăn đậu thần khi tụt HP/MP</label>
+            <div class="check-row" style="margin-top:0;padding-bottom:6px">
+              <label class="chk"><input id="qStopTask20" type="checkbox" /> Tự dừng khi xong NV 20.1 ĐHVT</label>
+              <label class="chk"><input id="qGoMap52Early" type="checkbox" /> Đi sẵn ra Map 52 chờ giờ</label>
+              <label class="chk"><input id="qAutoEatBean" type="checkbox" /> Tự ăn đậu khi tụt HP/MP</label>
+            </div>
           </div>
 
           <div style="margin-top:8px">

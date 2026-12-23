@@ -249,6 +249,10 @@ impl SharedWorld {
         grid
     }
 
+    pub fn has_tile_sets(&self) -> bool {
+        self.tile_sets.read().map(|ts| !ts.sets.is_empty()).unwrap_or(false)
+    }
+
     pub fn build_tile_types(&self, tile_id: i8, grid: &MapGrid) -> Vec<i32> {
         self.tile_sets
             .read()

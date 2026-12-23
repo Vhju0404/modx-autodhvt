@@ -459,7 +459,7 @@ func (m *Manager) tickBatch() {
 		m.mu.Unlock()
 		sum := m.GetSummary()
 		doneMsg := fmt.Sprintf("Hoàn tất Batch ĐHVT (%s): %d thắng · %d thua (%d/%d acc xong)",
-			model.TournamentName(cfg.TournamentType), sum.TotalWins, sum.TotalLosses, sum.DoneAccounts, sum.TotalAccounts)
+			model.TournamentNamesText(cfg.SelectedTournamentTypes()), sum.TotalWins, sum.TotalLosses, sum.DoneAccounts, sum.TotalAccounts)
 		m.addLog("ok", "", "", doneMsg)
 		if cfg.TelegramEnabled && cfg.TelegramToken != "" && cfg.TelegramChatID != "" {
 			go func(tok, chat, txt string) {

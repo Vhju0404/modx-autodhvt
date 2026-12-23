@@ -11,6 +11,7 @@ namespace Mod.Dhvt
         public string ServerId { get; set; } = "";
         public string DhvtRole { get; set; } = "fighter";
         public int TournamentType { get; set; } = 4;
+        public List<int> TournamentTypes { get; } = new List<int> { 4 };
         public string AfterLossMode { get; set; } = "next_slot";
         public bool StopOnTask20Done { get; set; } = true;
         public bool GoMap52Early { get; set; } = true;
@@ -25,8 +26,10 @@ namespace Mod.Dhvt
         public bool AutoStopWhenDone { get; set; } = true;
         public bool PrivacyMode { get; set; }
         public double GameSpeed { get; set; } = 1.5;
+        public int CheckLagSec { get; set; } = 45;
 
-        public int NormalizedType => System.Math.Clamp(TournamentType, 0, 4);
+        public int[] SelectedTypes => DhvtRules.NormalizeTournamentTypes(TournamentTypes, TournamentType);
+        public int NormalizedType => SelectedTypes[0];
         public bool IsFeeder => string.Equals((DhvtRole ?? "").Trim(), "feeder", StringComparison.OrdinalIgnoreCase);
         public bool StopOnLoss => string.Equals((AfterLossMode ?? "").Trim(), "stop", StringComparison.OrdinalIgnoreCase);
 
@@ -69,6 +72,22 @@ namespace Mod.Dhvt
         {
             if (s.TryGetProperty("tournament_type", out var tt) && tt.TryGetInt32(out int tVal))
                 TournamentType = System.Math.Clamp(tVal, 0, 4);
+            if (s.TryGetProperty("tournament_types", out var tts) && tts.ValueKind == JsonValueKind.Array)
+            {
+                TournamentTypes.Clear();
+                foreach (var item in tts.EnumerateArray())
+                {
+                    if (item.TryGetInt32(out int tv) && tv >= 0 && tv <= 4 && !TournamentTypes.Contains(tv))
+                        TournamentTypes.Add(tv);
+                }
+                TournamentTypes.Sort();
+                if (TournamentTypes.Count > 0)
+                    TournamentType = TournamentTypes[0];
+            }
+            else if (TournamentTypes.Count == 0)
+            {
+                TournamentTypes.Add(System.Math.Clamp(TournamentType, 0, 4));
+            }
             if (s.TryGetProperty("after_loss_mode", out var al) && al.ValueKind == JsonValueKind.String)
                 AfterLossMode = al.GetString() ?? "next_slot";
             if (s.TryGetProperty("stop_on_task20_done", out var t20) && (t20.ValueKind == JsonValueKind.True || t20.ValueKind == JsonValueKind.False))
@@ -104,6 +123,8 @@ namespace Mod.Dhvt
             }
             if (s.TryGetProperty("game_speed", out var gs) && gs.TryGetDouble(out double gsv))
                 GameSpeed = System.Math.Clamp(gsv, 1.0, 4.0);
+            if (s.TryGetProperty("check_lag_sec", out var cls) && cls.TryGetInt32(out int clv))
+                CheckLagSec = System.Math.Clamp(clv, 25, 180);
         }
     }
 }

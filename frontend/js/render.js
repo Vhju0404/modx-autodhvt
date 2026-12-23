@@ -351,9 +351,21 @@ window.Render = (function () {
     }
   }
 
+  function syncTourChipStyles() {
+    document.querySelectorAll(".tour-chk").forEach(cb => {
+      const chip = cb.closest(".tour-chip");
+      if (chip) chip.classList.toggle("is-on", !!cb.checked);
+    });
+  }
+
   function settingsForm(s) {
     if (!s) return;
-    document.getElementById("qTournamentType").value = String(s.tournament_type ?? 4);
+    const rawTours = (Array.isArray(s.tournament_types) && s.tournament_types.length > 0)
+      ? s.tournament_types
+      : [s.tournament_type != null ? s.tournament_type : 4];
+    const tourSet = new Set(rawTours.map(Number));
+    document.querySelectorAll(".tour-chk").forEach(cb => { cb.checked = tourSet.has(Number(cb.value)); });
+    syncTourChipStyles();
     document.getElementById("qAfterLoss").value = s.after_loss_mode || "next_slot";
     document.getElementById("qStopTask20").checked = s.stop_on_task20_done !== false;
     document.getElementById("qGoMap52Early").checked = s.go_map52_early !== false;
@@ -372,10 +384,10 @@ window.Render = (function () {
     document.getElementById("setFps").value = s.fps_limit || 20;
     document.getElementById("setWinW").value = s.window_width || 380;
     document.getElementById("setWinH").value = s.window_height || 240;
-    document.getElementById("setWinStartH").value = s.window_start_h ?? 0;
-    document.getElementById("setWinStartM").value = s.window_start_m ?? 0;
-    document.getElementById("setWinEndH").value = s.window_end_h ?? 23;
-    document.getElementById("setWinEndM").value = s.window_end_m ?? 59;
+    document.getElementById("setWinStartH").value = s.window_start_h != null ? s.window_start_h : 0;
+    document.getElementById("setWinStartM").value = s.window_start_m != null ? s.window_start_m : 0;
+    document.getElementById("setWinEndH").value = s.window_end_h != null ? s.window_end_h : 23;
+    document.getElementById("setWinEndM").value = s.window_end_m != null ? s.window_end_m : 59;
     document.getElementById("setTimeWindow").checked = !!s.time_window_enabled;
     document.getElementById("setAutoStop").checked = s.auto_stop_when_done !== false;
     document.getElementById("setAutoArrange").checked = !!s.auto_arrange_windows;
@@ -390,5 +402,5 @@ window.Render = (function () {
     document.getElementById("setTgChat").value = s.telegram_chat_id || "";
   }
 
-  return { summary, scheduleBanner, accounts, history, logs, proxiesAndServers, settingsForm };
+  return { summary, scheduleBanner, accounts, history, logs, proxiesAndServers, settingsForm, syncTourChipStyles };
 })();

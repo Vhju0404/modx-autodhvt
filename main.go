@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"flag"
 	"fmt"
+	"hash/fnv"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,7 +25,24 @@ var embeddedIconFS embed.FS
 
 const singleInstanceMutex = `Local\ModX_HTeam_AutoDHVT_SingleInstance`
 
+func mutexNameForDataDir(defaultDir, dataDir string) string {
+	a := strings.ToLower(filepath.Clean(defaultDir))
+	b := strings.ToLower(filepath.Clean(dataDir))
+	if a == b {
+		return singleInstanceMutex
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(b))
+	return fmt.Sprintf("%s_%016x", singleInstanceMutex, h.Sum64())
+}
+
 func main() {
+	var flagDataDir string
+	var flagNoBrowser bool
+	flag.StringVar(&flagDataDir, "data-dir", "", "Thư mục dữ liệu tùy chỉnh")
+	flag.BoolVar(&flagNoBrowser, "no-browser", false, "Không tự mở trình duyệt khi khởi động")
+	flag.Parse()
+
 	exePath, _ := os.Executable()
 	baseDir := filepath.Dir(exePath)
 	if wd, err := os.Getwd(); err == nil {
@@ -31,7 +51,15 @@ func main() {
 		}
 	}
 	_ = os.Chdir(baseDir)
-	dataDir := filepath.Join(baseDir, "data")
+	defaultDataDir := filepath.Join(baseDir, "data")
+	dataDir := defaultDataDir
+	if strings.TrimSpace(flagDataDir) != "" {
+		if abs, err := filepath.Abs(strings.TrimSpace(flagDataDir)); err == nil {
+			dataDir = abs
+		} else {
+			dataDir = strings.TrimSpace(flagDataDir)
+		}
+	}
 	st, err := store.New(dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "lỗi khởi tạo store: %v\n", err)
@@ -40,9 +68,11 @@ func main() {
 	cfg := st.GetSettings()
 	webURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.WebPort)
 
-	mutexHandle, acquired := desktop.AcquireSingleInstance(singleInstanceMutex)
+	mutexHandle, acquired := desktop.AcquireSingleInstance(mutexNameForDataDir(defaultDataDir, dataDir))
 	if !acquired {
-		desktop.OpenAppWindow(webURL)
+		if !flagNoBrowser {
+			desktop.OpenAppWindow(webURL)
+		}
 		return
 	}
 	defer desktop.ReleaseSingleInstance(mutexHandle)
@@ -94,10 +124,12 @@ func main() {
 		quitFn()
 	}()
 
-	go func() {
-		time.Sleep(250 * time.Millisecond)
-		desktop.OpenAppWindow(webURL)
-	}()
+	if !flagNoBrowser {
+		go func() {
+			time.Sleep(250 * time.Millisecond)
+			desktop.OpenAppWindow(webURL)
+		}()
+	}
 
 	desktop.RunTrayLoop(desktop.TrayCallbacks{
 		Tooltip:     "MOD X · H TEAM — Auto Đại Hội Võ Thuật (ĐHVT)",

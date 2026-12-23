@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use rand::Rng;
@@ -17,6 +18,43 @@ use crate::proxy::{connect_tcp, ProxyConfig};
 use crate::world::shared::SharedWorld;
 
 static ACTIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+static LOGIN_GATES: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+
+/// Reserve a staggered login slot per exit IP/proxy key (`min_gap`, e.g. 6s on Super 3)
+/// so multiple accounts sharing one IP never trigger TeaMobi `cmd=122` login-burst storms.
+pub fn reserve_login_wait(key: &str, min_gap: Duration, now: Instant) -> Duration {
+    let map = LOGIN_GATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut guard) = map.lock() else {
+        return Duration::ZERO;
+    };
+    if guard.len() > 256 {
+        guard.retain(|_, &mut next| next > now);
+    }
+    let next_slot = guard.entry(key.to_string()).or_insert(now);
+    let target = (*next_slot).max(now);
+    *next_slot = target + min_gap;
+    target.saturating_duration_since(now)
+}
+
+pub async fn wait_login_slot(
+    key: &str,
+    min_gap: Duration,
+    stop_rx: &mut Option<oneshot::Receiver<()>>,
+) -> bool {
+    let wait = reserve_login_wait(key, min_gap, Instant::now());
+    if wait.is_zero() {
+        return true;
+    }
+    if let Some(rx_s) = stop_rx.as_mut() {
+        tokio::select! {
+            _ = sleep(wait) => true,
+            _ = rx_s => false,
+        }
+    } else {
+        sleep(wait).await;
+        true
+    }
+}
 
 pub struct ActiveSessionGuard;
 impl ActiveSessionGuard {
@@ -56,7 +94,8 @@ pub async fn wait_world_warmup(world: &Arc<SharedWorld>, stop_rx: &mut Option<on
             .meta
             .read()
             .map(|m| m.has_data && m.has_map && m.has_skill && m.has_item)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            && world.has_tile_sets();
         if warm {
             return true;
         }
@@ -219,5 +258,22 @@ pub fn apply_server_cmd(
             false
         }
         HubCommand::Exit => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_gate_spaces_same_key_and_keeps_distinct_keys_immediate() {
+        let base = Instant::now();
+        let gap = Duration::from_secs(6);
+        let w1 = reserve_login_wait("test_gate_shared_a", gap, base);
+        let w2 = reserve_login_wait("test_gate_shared_a", gap, base);
+        let w3 = reserve_login_wait("test_gate_other_b", gap, base);
+        assert_eq!(w1, Duration::ZERO);
+        assert_eq!(w2, gap);
+        assert_eq!(w3, Duration::ZERO);
     }
 }

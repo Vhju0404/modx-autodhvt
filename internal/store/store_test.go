@@ -33,6 +33,33 @@ func TestDhvtScheduleAndRoleNormalization(t *testing.T) {
 	if info2.Phase != "summon" || info2.CountdownSec != 3*60 {
 		t.Fatalf("expected summon phase 180s, got %+v", info2)
 	}
+
+	// Multi-tournament normalization & disjoint schedule
+	norm := model.NormalizeTournamentTypes([]int{4, 1, 99, 1, -2, 0}, 4)
+	if len(norm) != 3 || norm[0] != 0 || norm[1] != 1 || norm[2] != 4 {
+		t.Fatalf("unexpected normalized types: %v", norm)
+	}
+	fallback := model.NormalizeTournamentTypes(nil, 2)
+	if len(fallback) != 1 || fallback[0] != 2 {
+		t.Fatalf("expected legacy fallback [2], got %v", fallback)
+	}
+	// At 12:50 VN with [1 (SC1: 9,13,19), 4 (NH: 12,17,22,23)] -> next must be SC1 at 13:00!
+	t1250 := time.Date(2026, 12, 21, 12, 50, 0, 0, model.VietnamZone)
+	multiInfo := model.ComputeScheduleInfoMulti([]int{1, 4}, t1250)
+	if multiInfo.Phase != "waiting" || multiInfo.TournamentType != 1 || multiInfo.CountdownSec != 10*60 {
+		t.Fatalf("expected next SC1 at 13:00 (600s), got %+v", multiInfo)
+	}
+	// At 13:05 VN with [1, 4] -> active register phase for SC1!
+	t1305 := time.Date(2026, 12, 21, 13, 5, 0, 0, model.VietnamZone)
+	multiReg := model.ComputeScheduleInfoMulti([]int{1, 4}, t1305)
+	if multiReg.Phase != "register" || multiReg.TournamentType != 1 || multiReg.CountdownSec != 20*60 {
+		t.Fatalf("expected SC1 register phase at 13:05, got %+v", multiReg)
+	}
+	// All 5 tournaments label
+	allInfo := model.ComputeScheduleInfoMulti([]int{0, 1, 2, 3, 4}, t1305)
+	if allInfo.TournamentName != "Tất cả 5 giải" {
+		t.Fatalf("expected 'Tất cả 5 giải', got %q", allInfo.TournamentName)
+	}
 }
 
 func TestStoreVaultEncryptAndDhvtEvents(t *testing.T) {

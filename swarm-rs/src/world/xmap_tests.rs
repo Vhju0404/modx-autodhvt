@@ -208,3 +208,72 @@ fn in_world_map_template_load_does_not_drop_has_entered_world() {
     st.is_loading_map = false;
     assert!(st.in_world());
 }
+
+#[test]
+fn goto_same_goal_preserves_probe_mode_and_replan_count_when_route_cleared() {
+    let mut nav = Navigator::default();
+    nav.goto(52, 15);
+    nav.portal_probe_mode = 2;
+    nav.replan_count = 2;
+    nav.route.clear(); // cleared by replan after stall
+    nav.goto(52, 15);
+    assert_eq!(nav.portal_probe_mode, 2, "re-calling goto(52) must not wipe portal_probe_mode");
+    assert_eq!(nav.replan_count, 2, "re-calling goto(52) must not wipe replan_count");
+
+    nav.reset_stuck(5000);
+    assert_eq!(nav.portal_probe_mode, 0);
+    assert_eq!(nav.replan_count, 0);
+    assert!(nav.penalties.is_empty());
+}
+
+#[test]
+fn portal_walk_paces_safely_against_super3_speedkick_and_tdlt_waits_one_tick_before_change_map() {
+    let graph = MapGraph::nro_default();
+    let world = SharedWorld::load(Path::new("."));
+    let mut st = SessionState::default();
+    st.map_id = 7;
+    st.gender = 1;
+    st.map_entered_ms = 0;
+    st.cx = 468;
+    st.cy = 432;
+    st.map_grid = Some(Arc::new(MapGrid { tmw: 52, tmh: 24, maps: vec![0; 52 * 24] }));
+    st.tile_types = vec![0; 52 * 24];
+    st.waypoints.push(crate::state::Waypoint {
+        min_x: 1224,
+        min_y: 408,
+        max_x: 1248,
+        max_y: 432,
+        is_enter: false,
+        is_offline: false,
+        name: "Đồi nấm tím".into(),
+    });
+
+    // Without TĐLT: hop must stay <= 72px and cadence >= 165ms (anti-speedkick)
+    let mut nav = Navigator::default();
+    nav.goto(8, 7);
+    let p1 = nav.tick(&mut st, &graph, &world, 1000);
+    assert_eq!(p1.len(), 1);
+    assert_eq!(p1[0].cmd, -7);
+    assert!((st.cx - 468).abs() <= 72, "non-TDLT hop must be <= 72px, got {}", (st.cx - 468).abs());
+    let cx_after_p1 = st.cx;
+    // At +110ms (< 165ms) must NOT send second move yet
+    let p_early = nav.tick(&mut st, &graph, &world, 1110);
+    assert!(p_early.is_empty(), "must wait >= 165ms before next non-TDLT hop");
+    assert_eq!(st.cx, cx_after_p1);
+    // At +170ms sends next bounded hop
+    let p2 = nav.tick(&mut st, &graph, &world, 1170);
+    assert_eq!(p2.len(), 1);
+    assert_eq!(p2[0].cmd, -7);
+
+    // With TĐLT wide blink (>120px): tick 1 sends ONLY charMove (-7), tick 2 sends requestChangeMap (-23)
+    st.cx = 468;
+    st.cy = 432;
+    st.item_times.insert(4387, 50_000);
+    let mut nav_fast = Navigator::default();
+    nav_fast.goto(8, 7);
+    let pf1 = nav_fast.tick(&mut st, &graph, &world, 2000);
+    assert!(pf1.iter().any(|p| p.cmd == -7), "TDLT blink must send charMove");
+    assert!(pf1.iter().all(|p| p.cmd != -23), "wide TDLT blink must NOT send -23 in same tick");
+    let pf2 = nav_fast.tick(&mut st, &graph, &world, 2200);
+    assert!(pf2.iter().any(|p| p.cmd == -23), "next tick inside portal must send -23");
+}

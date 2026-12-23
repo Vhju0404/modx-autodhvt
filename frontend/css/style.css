@@ -184,3 +184,16 @@ label.chk input { width: auto; }
 .lvl-ok { color: #86efac; } .lvl-warn { color: #fde68a; } .lvl-err { color: #fca5a5; } .lvl-info { color: #cbd5e1; }
 .cap-status { font-size: 12px; font-weight: 700; }
 .privacy-mask-text { -webkit-text-security: disc; }
+.tour-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.tour-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 8px; margin-top: 6px; }
+.tour-chip {
+  display: flex; flex-direction: row; align-items: center; gap: 8px;
+  padding: 7px 10px; background: #0d1422; border: 1px solid var(--border);
+  border-radius: 8px; cursor: pointer; color: var(--text);
+}
+.tour-chip:hover { border-color: #475569; }
+.tour-chip.is-on { background: rgba(37, 99, 235, 0.16); border-color: #3b82f6; }
+.tour-chip input { width: auto; margin: 0; }
+.tour-chip span { display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
+.tour-chip b { font-size: 12.5px; color: #f1f5f9; }
+.tour-chip small { font-size: 11px; color: var(--muted); }

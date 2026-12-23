@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using ModKit;
 
 namespace Mod.Dhvt
@@ -63,6 +64,81 @@ namespace Mod.Dhvt
             return false;
         }
 
+        public static int[] NormalizeTournamentTypes(IList<int> input, int fallbackType)
+        {
+            bool[] seen = new bool[5];
+            var list = new List<int>(5);
+            if (input != null)
+            {
+                for (int i = 0; i < input.Count; i++)
+                {
+                    int v = input[i];
+                    if (v >= 0 && v <= 4 && !seen[v])
+                    {
+                        seen[v] = true;
+                        list.Add(v);
+                    }
+                }
+            }
+            if (list.Count == 0)
+                list.Add(System.Math.Clamp(fallbackType, 0, 4));
+            list.Sort();
+            return list.ToArray();
+        }
+
+        public static int ActiveTournamentForHour(int[] types, int hour)
+        {
+            if (types == null) return -1;
+            for (int i = 0; i < types.Length; i++)
+            {
+                int t = System.Math.Clamp(types[i], 0, 4);
+                if (IsSlotHour(t, hour)) return t;
+            }
+            return -1;
+        }
+
+        public static string NextSlotLabelForTypes(int[] types, DateTime dt, bool excludeCurrentHour, bool[] skipTodayTypes)
+        {
+            int[] ts = (types != null && types.Length > 0) ? types : new[] { 4 };
+            int bestH = 99;
+            int bestT = System.Math.Clamp(ts[0], 0, 4);
+            for (int i = 0; i < ts.Length; i++)
+            {
+                int t = System.Math.Clamp(ts[i], 0, 4);
+                if (skipTodayTypes != null && skipTodayTypes.Length > t && skipTodayTypes[t]) continue;
+                int[] hrs = TournamentHours[t];
+                for (int j = 0; j < hrs.Length; j++)
+                {
+                    int h = hrs[j];
+                    bool valid = h > dt.Hour || (!excludeCurrentHour && h == dt.Hour && dt.Minute < RegEndMin);
+                    if (valid && h < bestH)
+                    {
+                        bestH = h;
+                        bestT = t;
+                    }
+                }
+            }
+            if (bestH < 99)
+                return $"{TournamentName(bestT)} lúc {bestH:D2}:00";
+
+            int tomH = 99;
+            int tomT = System.Math.Clamp(ts[0], 0, 4);
+            for (int i = 0; i < ts.Length; i++)
+            {
+                int t = System.Math.Clamp(ts[i], 0, 4);
+                int[] hrs = TournamentHours[t];
+                for (int j = 0; j < hrs.Length; j++)
+                {
+                    if (hrs[j] < tomH)
+                    {
+                        tomH = hrs[j];
+                        tomT = t;
+                    }
+                }
+            }
+            return $"{TournamentName(tomT)} lúc {tomH:D2}:00 ngày mai";
+        }
+
         public static bool InTimeWindow(DateTime dt, bool enabled, int h1, int m1, int h2, int m2)
         {
             if (!enabled) return true;
@@ -122,7 +198,20 @@ namespace Mod.Dhvt
             return rest.StartsWith(name + "dathang", StringComparison.Ordinal);
         }
 
-        public static DhvtTextSignal ClassifyServerText(string raw, bool onRing, string myName)
+        public static bool IsExcludedByEligibleNotice(string folded, int tType)
+        {
+            if (string.IsNullOrEmpty(folded)) return false;
+            int idx = folded.IndexOf("chicothethamgia", StringComparison.Ordinal);
+            if (idx < 0) return false;
+            string rest = folded.Substring(idx + "chicothethamgia".Length);
+            bool mentionsAny = rest.Contains("nhidong") || rest.Contains("sieucap")
+                || rest.Contains("ngoaihang") || rest.Contains("sieuhang");
+            if (!mentionsAny) return false;
+            string key = TournamentMenuKeys[System.Math.Clamp(tType, 0, 4)];
+            return !rest.Contains(key);
+        }
+
+        public static DhvtTextSignal ClassifyServerText(string raw, bool onRing, string myName, int tournamentType = -1)
         {
             string f = ModConfig.Fold(raw);
             if (f.Length == 0) return DhvtTextSignal.None;
@@ -133,12 +222,22 @@ namespace Mod.Dhvt
                 return DhvtTextSignal.ChampionToday;
             if (f.Contains("dangkythanhcong") || f.Contains("dangkithanhcong") || f.Contains("dadangky") || f.Contains("dadangki"))
                 return DhvtTextSignal.RegisteredOk;
-            if (!onRing && (f.Contains("khongdusucmanh") || f.Contains("vuotquasucmanh")
-                || (f.Contains("khongdu") && f.Contains("vang"))
-                || (f.Contains("hethan") && f.Contains("dangky"))
-                || f.Contains("dahetgio")
-                || (f.Contains("baotri") && f.Contains("phut"))))
-                return DhvtTextSignal.RegisterFailed;
+            if (!onRing)
+            {
+                if (tournamentType >= 0 && IsExcludedByEligibleNotice(f, tournamentType))
+                    return DhvtTextSignal.RegisterFailed;
+                if (f.Contains("khongdusucmanh") || f.Contains("vuotquasucmanh")
+                    || f.Contains("sucmanhquacao") || f.Contains("quasucmanh")
+                    || (f.Contains("vuotqua") && f.Contains("sucmanh"))
+                    || f.Contains("khongthethamgia") || f.Contains("khongthedangky")
+                    || f.Contains("khongthedangki") || f.Contains("khongtheghidanh")
+                    || (f.Contains("khongdu") && (f.Contains("vang") || f.Contains("ngoc")))
+                    || (f.Contains("thieu") && (f.Contains("vang") || f.Contains("ngoc")))
+                    || (f.Contains("hethan") && (f.Contains("dangky") || f.Contains("dangki")))
+                    || f.Contains("dahetgio") || f.Contains("hetgiodangky") || f.Contains("hetgiodangki")
+                    || (f.Contains("baotri") && f.Contains("phut")))
+                    return DhvtTextSignal.RegisterFailed;
+            }
             if (onRing && (f.Contains("thatbai") || f.Contains("bandathua") || f.Contains("biloai")))
                 return DhvtTextSignal.RoundLoss;
             if (onRing && (f.Contains("chienthang") || f.Contains("bandathang")))

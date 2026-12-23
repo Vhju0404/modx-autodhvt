@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -45,6 +46,72 @@ func TournamentHoursText(t int) string {
 		parts[i] = fmt.Sprintf("%dh", h)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// NormalizeTournamentTypes chuẩn hóa danh sách giải ĐHVT đã chọn (lọc 0..4, khử trùng, sắp xếp tăng dần; luôn >= 1 giải).
+func NormalizeTournamentTypes(in []int, fallback int) []int {
+	var seen [5]bool
+	out := make([]int, 0, 5)
+	for _, v := range in {
+		if v >= 0 && v <= 4 && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, ClampTournamentType(fallback))
+	}
+	sort.Ints(out)
+	return out
+}
+
+func (s Settings) SelectedTournamentTypes() []int {
+	return NormalizeTournamentTypes(s.TournamentTypes, s.TournamentType)
+}
+
+func TournamentNamesText(types []int) string {
+	ts := NormalizeTournamentTypes(types, 4)
+	if len(ts) == 5 {
+		return "Tất cả 5 giải"
+	}
+	parts := make([]string, len(ts))
+	for i, t := range ts {
+		parts[i] = TournamentName(t)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func TournamentHoursTextMulti(types []int) string {
+	ts := NormalizeTournamentTypes(types, 4)
+	if len(ts) == 5 {
+		return "8h–23h (mọi khung)"
+	}
+	seen := make(map[int]bool, 16)
+	hrs := make([]int, 0, 16)
+	for _, t := range ts {
+		for _, h := range TournamentHours[t] {
+			if !seen[h] {
+				seen[h] = true
+				hrs = append(hrs, h)
+			}
+		}
+	}
+	sort.Ints(hrs)
+	parts := make([]string, len(hrs))
+	for i, h := range hrs {
+		parts[i] = fmt.Sprintf("%dh", h)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func ActiveTournamentForHour(types []int, hour int) (int, bool) {
+	ts := NormalizeTournamentTypes(types, 4)
+	for _, t := range ts {
+		if IsSlotHour(t, hour) {
+			return t, true
+		}
+	}
+	return -1, false
 }
 
 func IsSlotHour(t, hour int) bool {
@@ -141,55 +208,72 @@ func DayKey(now time.Time) string {
 	return fmt.Sprintf("%04d-%02d-%02d", vn.Year(), int(vn.Month()), vn.Day())
 }
 
-// ComputeScheduleInfo tính trạng thái trực quan & đếm ngược tới mốc kế tiếp của giải ĐHVT theo giờ server VN (UTC+7).
+// ComputeScheduleInfo tính trạng thái lịch 1 giải ĐHVT (giữ tương thích ngược).
 func ComputeScheduleInfo(t int, now time.Time) ScheduleInfo {
+	return ComputeScheduleInfoMulti([]int{ClampTournamentType(t)}, now)
+}
+
+// ComputeScheduleInfoMulti tính trạng thái trực quan & đếm ngược tới mốc kế tiếp trên toàn bộ các giải ĐHVT đã chọn (UTC+7).
+func ComputeScheduleInfoMulti(types []int, now time.Time) ScheduleInfo {
 	now = now.In(VietnamZone)
-	t = ClampTournamentType(t)
+	ts := NormalizeTournamentTypes(types, 4)
 	info := ScheduleInfo{
-		TournamentType: t,
-		TournamentName: TournamentName(t),
-		HoursText:      TournamentHoursText(t),
-		ServerClock:    now.Format("15:04:05"),
+		TournamentType:  ts[0],
+		TournamentTypes: ts,
+		TournamentName:  TournamentNamesText(ts),
+		HoursText:       TournamentHoursTextMulti(ts),
+		ServerClock:     now.Format("15:04:05"),
 	}
 	h, m, s := now.Hour(), now.Minute(), now.Second()
-	if IsSlotHour(t, h) {
+	if activeT, ok := ActiveTournamentForHour(ts, h); ok && m < 45 {
+		info.TournamentType = activeT
+		activeName := TournamentName(activeT)
 		if m < 25 {
 			info.Phase = "register"
-			info.PhaseLabel = fmt.Sprintf("Đang mở ghi danh %02d:00–%02d:24", h, h)
-			info.NextEventLabel = fmt.Sprintf("Chốt đăng ký %02d:25", h)
+			info.PhaseLabel = fmt.Sprintf("Đang mở ghi danh %s %02d:00–%02d:24", activeName, h, h)
+			info.NextEventLabel = fmt.Sprintf("Chốt ĐK %s %02d:25", activeName, h)
 			info.CountdownSec = (25-m)*60 - s
 			return info
 		}
 		if m < 30 {
 			info.Phase = "summon"
-			info.PhaseLabel = fmt.Sprintf("Tập kết cạnh NPC 23 chờ lên đài (%02d:30)", h)
-			info.NextEventLabel = fmt.Sprintf("Lên đài %02d:30", h)
+			info.PhaseLabel = fmt.Sprintf("Tập kết cạnh NPC 23 · %s (%02d:30)", activeName, h)
+			info.NextEventLabel = fmt.Sprintf("Lên đài %s %02d:30", activeName, h)
 			info.CountdownSec = (30-m)*60 - s
 			return info
 		}
-		if m < 45 {
-			info.Phase = "fighting"
-			info.PhaseLabel = fmt.Sprintf("Đang thi đấu giải %s (%02dh)", info.TournamentName, h)
-			info.NextEventLabel = fmt.Sprintf("Kết thúc khung %02d:45", h)
-			info.CountdownSec = (45-m)*60 - s
-			return info
-		}
+		info.Phase = "fighting"
+		info.PhaseLabel = fmt.Sprintf("Đang thi đấu giải %s (%02dh)", activeName, h)
+		info.NextEventLabel = fmt.Sprintf("Kết thúc khung %02d:45", h)
+		info.CountdownSec = (45-m)*60 - s
+		return info
 	}
 
-	// Tìm khung giờ tiếp theo
-	hrs := TournamentHours[t]
-	nextH := -1
+	// Tìm khung giờ gần nhất tiếp theo trong toàn bộ các giải đã chọn
+	nextH := 99
+	nextT := ts[0]
 	addDay := 0
-	for _, cand := range hrs {
-		if cand > h {
-			nextH = cand
-			break
+	for _, t := range ts {
+		for _, cand := range TournamentHours[t] {
+			if cand > h && cand < nextH {
+				nextH = cand
+				nextT = t
+			}
 		}
 	}
-	if nextH < 0 {
-		nextH = hrs[0]
+	if nextH == 99 {
 		addDay = 1
+		for _, t := range ts {
+			for _, cand := range TournamentHours[t] {
+				if cand < nextH {
+					nextH = cand
+					nextT = t
+				}
+			}
+		}
 	}
+	info.TournamentType = nextT
+	nextName := TournamentName(nextT)
 	target := time.Date(now.Year(), now.Month(), now.Day()+addDay, nextH, 0, 0, 0, now.Location())
 	rem := int(target.Sub(now).Seconds())
 	if rem < 0 {
@@ -200,8 +284,8 @@ func ComputeScheduleInfo(t int, now time.Time) ScheduleInfo {
 		dayTxt = " ngày mai"
 	}
 	info.Phase = "waiting"
-	info.PhaseLabel = fmt.Sprintf("Chờ giải %s lúc %02d:00%s", info.TournamentName, nextH, dayTxt)
-	info.NextEventLabel = fmt.Sprintf("Mở ghi danh %02d:00%s", nextH, dayTxt)
+	info.PhaseLabel = fmt.Sprintf("Chờ giải %s lúc %02d:00%s", nextName, nextH, dayTxt)
+	info.NextEventLabel = fmt.Sprintf("Mở %s %02d:00%s", nextName, nextH, dayTxt)
 	info.CountdownSec = rem
 	return info
 }

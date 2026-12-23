@@ -83,6 +83,39 @@ namespace Mod.Dhvt
                 && DhvtRules.AntiAfkIntervalMs == 25000L
                 && DhvtRules.FeederTiebreakDelayMs == 8000L;
             check("DHVT: Gio server VN UTC+7 + Anti-MKN 25s + tiebreak Kep 8s", vnClockOk);
+
+            // 11. Dong bo check_lag_sec + MapRouter.ResetStuck
+            var cfgLag = new DhvtConfig();
+            cfgLag.ApplyJson("{\"settings\":{\"check_lag_sec\":60}}");
+            MapRouter.Instance.GoTo(DhvtRules.MapDhvt);
+            bool routerSticky = MapRouter.Instance.IsBusy && MapRouter.Instance.TargetMapId == DhvtRules.MapDhvt;
+            MapRouter.Instance.ResetStuck(1000);
+            bool routerReset = !MapRouter.Instance.IsBusy && MapRouter.Instance.LastNavFailGoal == -1;
+            check("DHVT: Dong bo check_lag_sec + ResetStuck MapRouter", cfgLag.CheckLagSec == 60 && routerSticky && routerReset);
+
+            // 12. TilePathfinder one-way T_TOP khong bao gio tra zero-hop tren cau/vach da
+            int tmw = 20, tmh = 20;
+            int[] types = new int[tmw * tmh];
+            for (int x = 0; x < tmw; x++) types[19 * tmw + x] = TileMap.T_SOLIDGROUND | TileMap.T_TOP;
+            for (int x = 4; x <= 16; x++) types[12 * tmw + x] = TileMap.T_TOP;
+            bool bfsOk = TilePathfinder.TryComputeNextHop(tmw, tmh, types, 252, 288, 48, 456, 72, out int bx, out int by, out _)
+                && (System.Math.Abs(bx - 252) > 2 || System.Math.Abs(by - 288) > 2)
+                && TilePathfinder.TryComputeNextHop(tmw, tmh, types, 252, 336, 252, 264, 72, out int ux, out int uy, out _)
+                && ux == 252 && uy < 336;
+            check("DHVT: TilePathfinder T_TOP 1 chieu & chong zero-hop", bfsOk);
+
+            // 13. Multi-tournament chon nhieu giai (tournament_types) + bat thieu ngoc
+            var cfgMulti = new DhvtConfig();
+            cfgMulti.ApplyJson("{\"settings\":{\"tournament_type\":4,\"tournament_types\":[4,0,1,1,9]}}");
+            int[] sel = cfgMulti.SelectedTypes;
+            bool multiOk = sel.Length == 3 && sel[0] == 0 && sel[1] == 1 && sel[2] == 4
+                && DhvtRules.ActiveTournamentForHour(sel, 13) == 1
+                && DhvtRules.ActiveTournamentForHour(sel, 14) == 0
+                && DhvtRules.ActiveTournamentForHour(sel, 15) == -1
+                && DhvtRules.ClassifyServerText("Bạn không đủ ngọc để đăng ký", false, "HeroA", 1) == DhvtTextSignal.RegisterFailed
+                && DhvtRules.ClassifyServerText("Chào mừng [Bạn chỉ có thể tham gia giải Ngoại hạng và Siêu hạng]", false, "HeroA", 1) == DhvtTextSignal.RegisterFailed
+                && DhvtRules.ClassifyServerText("Chào mừng [Bạn chỉ có thể tham gia giải Ngoại hạng và Siêu hạng]", false, "HeroA", 4) == DhvtTextSignal.None;
+            check("DHVT: Multi-tournament chon nhieu giai + bat thieu ngoc + SM", multiOk);
         }
     }
 }

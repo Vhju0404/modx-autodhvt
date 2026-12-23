@@ -207,6 +207,13 @@ impl ProxyConfig {
         }
         format!("{}:{}", self.host, self.port)
     }
+
+    pub fn login_gate_key(&self) -> String {
+        if self.kind == ProxyKind::Direct {
+            return "direct".to_string();
+        }
+        format!("{}:{}:{}", self.host.to_ascii_lowercase(), self.port, self.username)
+    }
 }
 
 pub fn random_session_id() -> String {

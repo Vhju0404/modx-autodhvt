@@ -88,6 +88,7 @@ namespace Mod.Dhvt
             {
                 case "config_sync":
                     _cfg?.ApplyElement(data);
+                    _engine?.OnConfigUpdated();
                     break;
                 case "reset_progress":
                     _engine?.ResetProgress();

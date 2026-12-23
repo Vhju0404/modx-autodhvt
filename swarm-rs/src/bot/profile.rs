@@ -6,6 +6,9 @@ fn default_true() -> bool {
 fn default_tournament_type() -> u8 {
     4 // Ngoại hạng (12h, 17h, 22h, 23h)
 }
+fn default_tournament_types() -> Vec<u8> {
+    vec![4]
+}
 fn default_role() -> String {
     "fighter".into()
 }
@@ -27,9 +30,12 @@ fn default_support_skills() -> Vec<i8> {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DhvtSettings {
-    /// 0=Nhi đồng, 1=Siêu cấp 1, 2=Siêu cấp 2, 3=Siêu cấp 3, 4=Ngoại hạng
+    /// 0=Nhi đồng, 1=Siêu cấp 1, 2=Siêu cấp 2, 3=Siêu cấp 3, 4=Ngoại hạng (tương thích ngược)
     #[serde(default = "default_tournament_type")]
     pub tournament_type: u8,
+    /// Danh sách các giải được phép đăng ký (tập con [0..=4]); rỗng -> rơi về [tournament_type]
+    #[serde(default)]
+    pub tournament_types: Vec<u8>,
     /// "next_slot" (chờ khung giờ kế tiếp) | "stop" (thua là dừng hẳn acc)
     #[serde(default = "default_after_loss")]
     pub after_loss_mode: String,
@@ -56,7 +62,7 @@ pub struct DhvtSettings {
     pub window_end_h: u8,
     #[serde(default = "default_end_m")]
     pub window_end_m: u8,
-    #[serde(default = "default_stuck_sec")]
+    #[serde(alias = "check_lag_sec", default = "default_stuck_sec")]
     pub stuck_timeout_sec: i32,
     #[serde(rename = "captcha_auto_solve", alias = "auto_captcha", default = "default_true")]
     pub auto_captcha: bool,
@@ -68,6 +74,7 @@ impl Default for DhvtSettings {
     fn default() -> Self {
         Self {
             tournament_type: default_tournament_type(),
+            tournament_types: default_tournament_types(),
             after_loss_mode: default_after_loss(),
             stop_on_task20_done: true,
             go_map52_early: true,
@@ -107,8 +114,25 @@ impl Default for DhvtProfile {
 }
 
 impl DhvtProfile {
+    pub fn selected_types(&self) -> Vec<usize> {
+        let mut seen = [false; 5];
+        let mut out = Vec::with_capacity(5);
+        for &v in &self.settings.tournament_types {
+            let idx = v as usize;
+            if idx <= 4 && !seen[idx] {
+                seen[idx] = true;
+                out.push(idx);
+            }
+        }
+        if out.is_empty() {
+            out.push((self.settings.tournament_type as usize).min(4));
+        }
+        out.sort_unstable();
+        out
+    }
+
     pub fn normalized_type(&self) -> usize {
-        (self.settings.tournament_type as usize).min(4)
+        self.selected_types()[0]
     }
 
     pub fn is_feeder(&self) -> bool {

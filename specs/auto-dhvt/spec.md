@@ -1,7 +1,7 @@
-# Spec: MOD X · H TEAM — Auto Đại Hội Võ Thuật (ĐHVT) v1.0.0
+# Spec: MOD X · H TEAM — Auto Đại Hội Võ Thuật (ĐHVT) v1.0.1-beta
 
 - **Trạng thái:** `da-chot`
-- **Thư mục dự án:** `C:\Users\hieun\OneDrive\Desktop\auto-dhvt`
+- **Thư mục dự án:** `auto-dhvt`
 - **Kiến trúc Clean-Room (0 code/skeleton bên thứ 3):** Go QLTK (`ModX_HTeam_AutoDHVT.exe`, Web `127.0.0.1:20341`, IPC `127.0.0.1:20340`) + Rust IOCP (`game/nro-swarm.exe`, ~1 MB/acc) + .NET 10 Win32 (`game/NroClient250.exe`, `ModKit`).
 
 ## 1. Tài nguyên & Hợp đồng 4 Tầng (JS ↔ Go ↔ C# ↔ Rust)
@@ -10,7 +10,7 @@
 |---|---|
 | Cổng Web / IPC / Mutex | `20341` / `20340` / `Local\ModX_HTeam_AutoDHVT_SingleInstance` |
 | Window Title Prefix | `MODX-DHVT` |
-| `tournament_type` (`0..4`) | `0` Nhi đồng (`8,14,18h`), `1` Siêu cấp 1 (`9,13,19h`), `2` Siêu cấp 2 (`10,15,20h`), `3` Siêu cấp 3 (`11,16,21h`), `4` Ngoại hạng (`12,17,22,23h`, mặc định) |
+| `tournament_types` / `tournament_type` (`0..4`) | Tích chọn nhiều giải trong `[0..4]`: `0` Nhi đồng (`8,14,18h`), `1` Siêu cấp 1 (`9,13,19h`), `2` Siêu cấp 2 (`10,15,20h`), `3` Siêu cấp 3 (`11,16,21h`), `4` Ngoại hạng (`12,17,22,23h`, mặc định) |
 | `dhvt_role` (per-acc) | `"fighter"` (Acc Đánh, mặc định) \| `"feeder"` (Acc Kẹp — đứng im trên đài) |
 | `after_loss_mode` | `"next_slot"` (chờ khung giờ kế tiếp, mặc định) \| `"stop"` (thua là dừng hẳn acc) |
 | `stop_on_task20_done` | `true` (mặc định): acc bắt đầu ở `NV 20.1` sẽ tự dừng & ghi `XONG NV 20` khi `taskId > 20` hoặc `(taskId == 20 && taskIdx > 1)` |

@@ -56,9 +56,16 @@
   function collectSettingsFromUI() {
     const skills = [];
     document.querySelectorAll(".sk-chk:checked").forEach(cb => skills.push(parseInt(cb.value, 10)));
+    const tours = [];
+    document.querySelectorAll(".tour-chk:checked").forEach(cb => {
+      const v = parseInt(cb.value, 10);
+      if (Number.isFinite(v) && v >= 0 && v <= 4) tours.push(v);
+    });
+    tours.sort((a, b) => a - b);
     return {
       ...state.settings,
-      tournament_type: parseInt(document.getElementById("qTournamentType").value, 10) || 0,
+      tournament_type: tours.length ? tours[0] : 4,
+      tournament_types: tours,
       after_loss_mode: document.getElementById("qAfterLoss").value || "next_slot",
       stop_on_task20_done: document.getElementById("qStopTask20").checked,
       go_map52_early: document.getElementById("qGoMap52Early").checked,
@@ -96,6 +103,10 @@
   async function saveSettings(toastMsg) {
     try {
       const cfg = collectSettingsFromUI();
+      if (!cfg.tournament_types || cfg.tournament_types.length === 0) {
+        API.toast("Vui lòng tích chọn ít nhất 1 giải ĐHVT!", true);
+        return;
+      }
       const res = await API.post("/api/settings/save", cfg);
       state.settings = res.settings;
       settingsLoaded = false;
@@ -181,6 +192,25 @@
 
   document.getElementById("btnSaveDhvtQuick").onclick = () => saveSettings("Đã lưu & đồng bộ giải ĐHVT xuống mọi tab");
   document.getElementById("btnSaveSettings").onclick = () => saveSettings("Đã lưu toàn bộ cài đặt");
+  document.querySelectorAll(".tour-chk").forEach(cb => {
+    cb.addEventListener("change", () => Render.syncTourChipStyles());
+  });
+  const btnAllTours = document.getElementById("btnSelectAllTours");
+  if (btnAllTours) {
+    btnAllTours.onclick = () => {
+      document.querySelectorAll(".tour-chk").forEach(cb => { cb.checked = true; });
+      Render.syncTourChipStyles();
+      saveSettings("Đã chọn & đồng bộ tất cả 5 giải ĐHVT");
+    };
+  }
+  const btnOnlyNH = document.getElementById("btnSelectOnlyNH");
+  if (btnOnlyNH) {
+    btnOnlyNH.onclick = () => {
+      document.querySelectorAll(".tour-chk").forEach(cb => { cb.checked = cb.value === "4"; });
+      Render.syncTourChipStyles();
+      saveSettings("Đã đặt chỉ đăng ký giải Ngoại hạng");
+    };
+  }
 
   // Selection & Filters
   document.getElementById("chkAll").onchange = (e) => {
@@ -263,7 +293,7 @@
       else if (act === "start-visible") { await API.post("/api/accounts/start", { ids: [id], headless: false }); }
       else if (act === "stop") { await API.post("/api/accounts/stop", { ids: [id] }); }
       else if (act === "reset") { await API.post("/api/accounts/reset_progress", { ids: [id] }); API.toast("Đã reset tiến độ acc"); }
-      else if (act === "edit") { openAccModal((state.rows || []).find(r => r.account.id === id)?.account); }
+      else if (act === "edit") { const found = (state.rows || []).find(r => r.account.id === id); openAccModal(found ? found.account : null); }
     } catch (err) { API.toast(err.message, true); }
   });
 
@@ -322,7 +352,7 @@
   let checkingProxies = false;
   async function maybeImportPendingProxies() {
     const el = document.getElementById("proxyImportText");
-    const raw = (el?.value || "").trim();
+    const raw = (el && el.value ? el.value : "").trim();
     if (!raw) return 0;
     const r = await API.post("/api/proxies/import", {
       raw_text: raw,

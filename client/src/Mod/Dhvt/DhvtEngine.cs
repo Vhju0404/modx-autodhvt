@@ -17,17 +17,18 @@ namespace Mod.Dhvt
         public string StateName { get; private set; } = "WaitWorld";
         public string StatusText { get; private set; } = "Đang vào game...";
         public string Role => _cfg.DhvtRole;
-        public int TournamentType => _cfg.NormalizedType;
+        public int TournamentType => ResolveActiveType(DhvtRules.NowVietnam().Hour);
         public string RegisteredSlot { get; private set; } = "";
         public int CurrentRound { get; private set; }
         public int Wins { get; private set; }
         public int Losses { get; private set; }
         public bool InRing { get; private set; }
-        public bool IsChampionToday => !string.IsNullOrEmpty(_championDay) && _championDay == DhvtRules.DayKey(DhvtRules.NowVietnam());
+        public bool IsChampionToday => IsAllSelectedChampion(DhvtRules.DayKey(DhvtRules.NowVietnam()));
 
         private string _attemptedSlot = "";
         private string _lostSlot = "";
-        private string _championDay = "";
+        private readonly string[] _championDays = new string[5];
+        private int _activeSlotType = 4;
         private string _slotEnteredRing = "";
         private bool _startedOnTask20;
         private bool _task20Checked;
@@ -47,21 +48,81 @@ namespace Mod.Dhvt
         private long _lastReviveMs = -10000;
         private int _npcOpenAttempts;
         private int _menuSteps;
+        private string _regSlotKey = "";
+        private int _regSlotPicks;
+        private string _lastNpcMsg = "";
         private long _captchaActiveSinceMs;
         private long _captchaClearHoldUntilMs;
+        private int _travelMapId = -1;
+        private long _travelMapSinceMs;
+        private int _xmapResetAttempts;
 
         public DhvtEngine(DhvtConfig cfg, DhvtBridge bridge)
         {
             _cfg = cfg;
             _bridge = bridge;
+            _activeSlotType = _cfg.NormalizedType;
+        }
+
+        private int ResolveActiveType(int hour)
+        {
+            int[] selected = _cfg.SelectedTypes;
+            int active = DhvtRules.ActiveTournamentForHour(selected, hour);
+            if (active >= 0) return active;
+            for (int i = 0; i < selected.Length; i++)
+                if (selected[i] == _activeSlotType) return _activeSlotType;
+            return selected[0];
+        }
+
+        private bool[] ChampionMaskForDay(string day)
+        {
+            bool[] mask = new bool[5];
+            if (string.IsNullOrEmpty(day)) return mask;
+            for (int i = 0; i < 5; i++)
+                mask[i] = _championDays[i] == day;
+            return mask;
+        }
+
+        private bool IsAllSelectedChampion(string day)
+        {
+            if (string.IsNullOrEmpty(day)) return false;
+            int[] selected = _cfg.SelectedTypes;
+            for (int i = 0; i < selected.Length; i++)
+                if (_championDays[System.Math.Clamp(selected[i], 0, 4)] != day) return false;
+            return true;
+        }
+
+        public void OnConfigUpdated()
+        {
+            int[] selected = _cfg.SelectedTypes;
+            bool keepReg = false;
+            int hashIdx = RegisteredSlot.LastIndexOf('#');
+            if (hashIdx >= 0 && int.TryParse(RegisteredSlot.Substring(hashIdx + 1), out int regT))
+            {
+                for (int i = 0; i < selected.Length; i++)
+                    if (selected[i] == regT) { keepReg = true; break; }
+            }
+            if (!keepReg) RegisteredSlot = "";
+            _attemptedSlot = "";
+            _regSlotKey = "";
+            _regSlotPicks = 0;
+            _lastNpcMsg = "";
+            _lostStopTriggered = false;
+            bool hasActive = false;
+            for (int i = 0; i < selected.Length; i++)
+                if (selected[i] == _activeSlotType) { hasActive = true; break; }
+            if (!hasActive) _activeSlotType = selected[0];
         }
 
         public void ResetProgress()
         {
             RegisteredSlot = "";
             _attemptedSlot = "";
+            _regSlotKey = "";
+            _regSlotPicks = 0;
+            _lastNpcMsg = "";
             _lostSlot = "";
-            _championDay = "";
+            for (int i = 0; i < _championDays.Length; i++) _championDays[i] = "";
             CurrentRound = 0;
             Wins = 0;
             Losses = 0;
@@ -85,12 +146,16 @@ namespace Mod.Dhvt
         public void OnMapLoaded(int mapId, long nowMs)
         {
             _lastAntiAfkMs = nowMs;
+            _travelMapId = mapId;
+            _travelMapSinceMs = nowMs;
+            _xmapResetAttempts = 0;
             HandleMapTransition(mapId, DhvtRules.NowVietnam(), nowMs);
         }
 
         private void HandleMapTransition(int mapId, DateTime nowDt, long nowMs)
         {
-            int tType = _cfg.NormalizedType;
+            int tType = ResolveActiveType(nowDt.Hour);
+            _activeSlotType = tType;
             if (mapId == DhvtRules.MapRing)
             {
                 if (!InRing)
@@ -125,10 +190,13 @@ namespace Mod.Dhvt
             DateTime nowDt = DhvtRules.NowVietnam();
             bool onRing = TileMap.mapID == DhvtRules.MapRing || InRing;
             string myName = GameOps.Me?.cName ?? "";
-            DhvtTextSignal sig = DhvtRules.ClassifyServerText(raw, onRing, myName);
-            int tType = _cfg.NormalizedType;
+            int tType = ResolveActiveType(nowDt.Hour);
+            _activeSlotType = tType;
+            DhvtTextSignal sig = DhvtRules.ClassifyServerText(raw, onRing, myName, tType);
             string slot = DhvtRules.SlotKey(nowDt, tType);
             string shortMsg = raw.Trim().Length > 120 ? raw.Trim().Substring(0, 120) : raw.Trim();
+            if (!string.IsNullOrEmpty(shortMsg) && StateName == "RegisterNpc23")
+                _lastNpcMsg = shortMsg;
 
             switch (sig)
             {
@@ -154,6 +222,7 @@ namespace Mod.Dhvt
                     RegisteredSlot = slot;
                     _npcOpenAttempts = 0;
                     _menuSteps = 0;
+                    _regSlotPicks = 0;
                     GameOps.CloseMenu();
                     _bridge?.SendDhvtEvent("registered", slot, tType, CurrentRound, Wins, Losses,
                         $"Đã ghi danh {DhvtRules.TournamentName(tType)} ({shortMsg})");
@@ -162,14 +231,15 @@ namespace Mod.Dhvt
                     _attemptedSlot = slot;
                     _npcOpenAttempts = 0;
                     _menuSteps = 0;
+                    _regSlotPicks = 0;
                     GameOps.CloseMenu();
                     _bridge?.SendDhvtEvent("register_failed", slot, tType, CurrentRound, Wins, Losses, $"Bỏ khung giờ này: {shortMsg}");
                     break;
                 case DhvtTextSignal.ChampionToday:
-                    _championDay = DhvtRules.DayKey(nowDt);
+                    _championDays[System.Math.Clamp(tType, 0, 4)] = DhvtRules.DayKey(nowDt);
                     _attemptedSlot = slot;
                     GameOps.CloseMenu();
-                    _bridge?.SendDhvtEvent("champion", slot, tType, CurrentRound, Wins, Losses, $"Đã vô địch hôm nay: {shortMsg}");
+                    _bridge?.SendDhvtEvent("champion", slot, tType, CurrentRound, Wins, Losses, $"Đã vô địch {DhvtRules.TournamentName(tType)} hôm nay: {shortMsg}");
                     break;
             }
         }
@@ -287,14 +357,16 @@ namespace Mod.Dhvt
                 return;
             }
 
-            int tType = _cfg.NormalizedType;
-            string tName = DhvtRules.TournamentName(tType);
-            string slot = DhvtRules.SlotKey(nowDt, tType);
+            int[] selected = _cfg.SelectedTypes;
+            string today = DhvtRules.DayKey(nowDt);
+            bool[] champMask = ChampionMaskForDay(today);
 
-            if (_championDay == DhvtRules.DayKey(nowDt))
+            if (IsAllSelectedChampion(today))
             {
                 StateName = "ChampionDone";
-                StatusText = $"Đã vô địch {tName} hôm nay — ngày mai tự đăng ký lại";
+                StatusText = selected.Length == 1
+                    ? $"Đã vô địch {DhvtRules.TournamentName(selected[0])} hôm nay — ngày mai tự đăng ký lại"
+                    : "Đã vô địch toàn bộ giải đã chọn hôm nay — ngày mai tự đăng ký lại";
                 StandNearNpc23(nowMs);
                 ModHost.HudStatus = StatusText;
                 return;
@@ -309,16 +381,52 @@ namespace Mod.Dhvt
                 return;
             }
 
-            bool inSlotHour = DhvtRules.IsSlotHour(tType, nowDt.Hour);
-            bool regOk = RegisteredSlot == slot;
-            bool regTried = _attemptedSlot == slot;
-            bool lostThisSlot = _lostSlot == slot;
-            bool needMap52 = _cfg.GoMap52Early || (inSlotHour && !lostThisSlot && (nowDt.Minute < DhvtRules.RegEndMin || regOk));
+            int activeT = DhvtRules.ActiveTournamentForHour(selected, nowDt.Hour);
+            bool inSlotHour = activeT >= 0;
+            int tType = inSlotHour ? activeT : selected[0];
+            if (inSlotHour) _activeSlotType = tType;
+            string tName = DhvtRules.TournamentName(tType);
+            string slot = DhvtRules.SlotKey(nowDt, tType);
+            bool champThisType = inSlotHour && champMask[System.Math.Clamp(tType, 0, 4)];
+            bool regOk = inSlotHour && RegisteredSlot == slot;
+            bool regTried = inSlotHour && _attemptedSlot == slot;
+            bool lostThisSlot = inSlotHour && _lostSlot == slot;
+            bool needMap52 = _cfg.GoMap52Early || (inSlotHour && !champThisType && !lostThisSlot && (nowDt.Minute < DhvtRules.RegEndMin || regOk));
 
             if (needMap52 && TileMap.mapID != DhvtRules.MapDhvt)
             {
                 StateName = "TravelMap52";
                 StatusText = $"Đang Xmap tới Đại hội võ thuật [52] (Map {TileMap.mapID})";
+                if (_travelMapId != TileMap.mapID || _travelMapSinceMs == 0)
+                {
+                    _travelMapId = TileMap.mapID;
+                    _travelMapSinceMs = nowMs;
+                    _xmapResetAttempts = 0;
+                }
+                long stuckMs = System.Math.Clamp(_cfg.CheckLagSec, 25, 180) * 1000L;
+                bool navFailed = MapRouter.Instance.LastNavFailGoal == DhvtRules.MapDhvt && !MapRouter.Instance.IsBusy;
+                bool navTimedOut = nowMs - _travelMapSinceMs >= stuckMs;
+                if (navFailed || navTimedOut)
+                {
+                    _xmapResetAttempts++;
+                    _travelMapSinceMs = nowMs;
+                    GameOps.CloseMenu();
+                    MapRouter.Instance.ResetStuck(nowMs);
+                    if (_xmapResetAttempts >= 2)
+                    {
+                        StatusText = $"Xmap kẹt tại Map {TileMap.mapID} quá lâu — tự reset & kết nối lại";
+                        ModHost.HudStatus = StatusText;
+                        _bridge?.SendEvent("stuck", StatusText);
+                        SessionGuard.Instance.ForceRelog("xmap-stuck");
+                        return;
+                    }
+                    _bridge?.SendEvent("stuck", $"Xmap kẹt tại Map {TileMap.mapID} — tự reset Xmap & thử lại");
+                    if (!TileMap.isOfflineMap())
+                    {
+                        int alt = TileMap.zoneID == 0 ? 1 : 0;
+                        GameOps.ChangeZone(alt);
+                    }
+                }
                 if (!MapRouter.Instance.IsBusy || MapRouter.Instance.TargetMapId != DhvtRules.MapDhvt)
                     MapRouter.Instance.GoTo(DhvtRules.MapDhvt);
                 ModHost.HudStatus = StatusText;
@@ -328,7 +436,15 @@ namespace Mod.Dhvt
             if (!inSlotHour)
             {
                 StateName = "WaitSchedule";
-                StatusText = $"Chờ giải {tName} lúc {DhvtRules.NextSlotLabel(tType, nowDt)}";
+                StatusText = $"Chờ giải {DhvtRules.NextSlotLabelForTypes(selected, nowDt, excludeCurrentHour: false, champMask)}";
+                StandNearNpc23(nowMs);
+                ModHost.HudStatus = StatusText;
+                return;
+            }
+            if (champThisType)
+            {
+                StateName = "WaitNextSlot";
+                StatusText = $"Đã vô địch {tName} hôm nay — chờ giải {DhvtRules.NextSlotLabelForTypes(selected, nowDt, excludeCurrentHour: true, champMask)}";
                 StandNearNpc23(nowMs);
                 ModHost.HudStatus = StatusText;
                 return;
@@ -336,7 +452,7 @@ namespace Mod.Dhvt
             if (lostThisSlot)
             {
                 StateName = "WaitNextSlot";
-                StatusText = $"Đã thua khung {nowDt.Hour:D2}h — chờ giải {tName} lúc {DhvtRules.NextSlotLabel(tType, nowDt)}";
+                StatusText = $"Đã thua {tName} {nowDt.Hour:D2}h — chờ giải {DhvtRules.NextSlotLabelForTypes(selected, nowDt, excludeCurrentHour: true, champMask)}";
                 StandNearNpc23(nowMs);
                 ModHost.HudStatus = StatusText;
                 return;
@@ -344,7 +460,7 @@ namespace Mod.Dhvt
             if (regTried && !regOk)
             {
                 StateName = "WaitNextSlot";
-                StatusText = $"Khung {nowDt.Hour:D2}h không ghi danh được — chờ {DhvtRules.NextSlotLabel(tType, nowDt)}";
+                StatusText = $"Khung {tName} {nowDt.Hour:D2}h không ghi danh được — chờ giải {DhvtRules.NextSlotLabelForTypes(selected, nowDt, excludeCurrentHour: true, champMask)}";
                 StandNearNpc23(nowMs);
                 ModHost.HudStatus = StatusText;
                 return;
@@ -355,7 +471,7 @@ namespace Mod.Dhvt
                 if (nowDt.Minute >= DhvtRules.WaitRingGiveUpMin && _slotEnteredRing != slot)
                 {
                     StateName = "WaitNextSlot";
-                    StatusText = $"Quá {nowDt.Hour:D2}:45 chưa lên đài — chờ {DhvtRules.NextSlotLabel(tType, nowDt)}";
+                    StatusText = $"Quá {nowDt.Hour:D2}:45 chưa lên đài — chờ giải {DhvtRules.NextSlotLabelForTypes(selected, nowDt, excludeCurrentHour: true, champMask)}";
                     StandNearNpc23(nowMs);
                     ModHost.HudStatus = StatusText;
                     return;
@@ -372,7 +488,7 @@ namespace Mod.Dhvt
             if (nowDt.Minute >= DhvtRules.RegEndMin)
             {
                 StateName = "WaitNextSlot";
-                StatusText = $"Quá giờ ghi danh {nowDt.Hour:D2}:24 — chờ {DhvtRules.NextSlotLabel(tType, nowDt)}";
+                StatusText = $"Quá giờ ghi danh {nowDt.Hour:D2}:24 — chờ giải {DhvtRules.NextSlotLabelForTypes(selected, nowDt, excludeCurrentHour: true, champMask)}";
                 StandNearNpc23(nowMs);
                 ModHost.HudStatus = StatusText;
                 return;
@@ -385,6 +501,12 @@ namespace Mod.Dhvt
         private void TickRegisterNpc23(int tType, string slot, long nowMs)
         {
             StateName = "RegisterNpc23";
+            if (_regSlotKey != slot)
+            {
+                _regSlotKey = slot;
+                _regSlotPicks = 0;
+                _lastNpcMsg = "";
+            }
             Npc npc = FindNearestNpc23();
             if (npc == null)
             {
@@ -393,14 +515,15 @@ namespace Mod.Dhvt
             }
             Char me = GameOps.Me;
             if (me == null) return;
-            if (System.Math.Abs(me.cx - npc.cx) > 55 || System.Math.Abs(me.cy - npc.cy) > 55)
+            int floorNy = GameOps.FindFloorY(npc.cx, npc.cy);
+            if (System.Math.Abs(me.cx - npc.cx) > 55 || System.Math.Abs(me.cy - floorNy) > 55)
             {
-                if (nowMs - _lastMoveMs >= 500L)
+                if (nowMs - _lastMoveMs >= 240L)
                 {
                     _lastMoveMs = nowMs;
-                    GameOps.TeleportTo(npc.cx, npc.cy, snapFloor: false);
+                    GameOps.TeleportTo(npc.cx, floorNy, snapFloor: true);
                 }
-                StatusText = $"Đang áp sát NPC Ghi danh ({npc.cx},{npc.cy})";
+                StatusText = $"Đang áp sát NPC Ghi danh ({npc.cx},{floorNy})";
                 return;
             }
 
@@ -421,12 +544,16 @@ namespace Mod.Dhvt
                 if (idx >= 0)
                 {
                     _menuSteps++;
-                    if (_menuSteps > 6)
+                    _regSlotPicks++;
+                    if (_menuSteps > 6 || _regSlotPicks > 6)
                     {
                         _attemptedSlot = slot;
                         _menuSteps = 0;
                         GameOps.CloseMenu();
-                        _bridge?.SendDhvtEvent("register_failed", slot, tType, CurrentRound, Wins, Losses, "Vòng lặp menu NPC 23 quá 6 bước");
+                        string note = string.IsNullOrEmpty(_lastNpcMsg)
+                            ? $"Không thể ghi danh {DhvtRules.TournamentName(tType)} sau {_regSlotPicks} bước"
+                            : $"Không thể ghi danh {DhvtRules.TournamentName(tType)}: {_lastNpcMsg}";
+                        _bridge?.SendDhvtEvent("register_failed", slot, tType, CurrentRound, Wins, Losses, note);
                         return;
                     }
                     _lastMenuPickMs = nowMs;
@@ -464,7 +591,8 @@ namespace Mod.Dhvt
 
         private void TickOnRing(DateTime nowDt, long nowMs)
         {
-            int tType = _cfg.NormalizedType;
+            int tType = ResolveActiveType(nowDt.Hour);
+            _activeSlotType = tType;
             string slot = DhvtRules.SlotKey(nowDt, tType);
             if (GameOps.IsDead)
             {
@@ -540,25 +668,29 @@ namespace Mod.Dhvt
             if (TileMap.mapID == DhvtRules.MapDhvt)
             {
                 Npc npc = FindNearestNpc23();
-                if (npc != null && (System.Math.Abs(me.cx - npc.cx) > 55 || System.Math.Abs(me.cy - npc.cy) > 55))
+                if (npc != null)
                 {
-                    if (nowMs - _lastMoveMs >= 1500L)
+                    int floorNy = GameOps.FindFloorY(npc.cx, npc.cy);
+                    if (System.Math.Abs(me.cx - npc.cx) > 55 || System.Math.Abs(me.cy - floorNy) > 55)
                     {
-                        _lastMoveMs = nowMs;
-                        _lastAntiAfkMs = nowMs;
-                        GameOps.TeleportTo(npc.cx, npc.cy, snapFloor: false);
+                        if (nowMs - _lastMoveMs >= 240L)
+                        {
+                            _lastMoveMs = nowMs;
+                            _lastAntiAfkMs = nowMs;
+                            GameOps.TeleportTo(npc.cx, floorNy, snapFloor: true);
+                        }
+                        return;
                     }
-                    return;
-                }
-                if (_lastAntiAfkMs == 0) _lastAntiAfkMs = nowMs;
-                if (npc != null && nowMs - _lastAntiAfkMs >= DhvtRules.AntiAfkIntervalMs)
-                {
-                    _lastAntiAfkMs = nowMs;
-                    _lastMoveMs = nowMs;
-                    _antiAfkDir = -_antiAfkDir;
-                    int maxW = System.Math.Max(80, TileMap.pxw - 40);
-                    int tx = System.Math.Clamp(npc.cx + _antiAfkDir * 24, 40, maxW);
-                    GameOps.TeleportTo(tx, npc.cy, snapFloor: false);
+                    if (_lastAntiAfkMs == 0) _lastAntiAfkMs = nowMs;
+                    if (nowMs - _lastAntiAfkMs >= DhvtRules.AntiAfkIntervalMs)
+                    {
+                        _lastAntiAfkMs = nowMs;
+                        _lastMoveMs = nowMs;
+                        _antiAfkDir = -_antiAfkDir;
+                        int maxW = System.Math.Max(80, TileMap.pxw - 40);
+                        int tx = System.Math.Clamp(npc.cx + _antiAfkDir * 24, 40, maxW);
+                        GameOps.TeleportTo(tx, floorNy, snapFloor: true);
+                    }
                 }
                 return;
             }

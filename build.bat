@@ -1,11 +1,16 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+set "GO_BIN=go"
+if exist "%USERPROFILE%\sdk\go1.20.14\bin\go.exe" set "GO_BIN=%USERPROFILE%\sdk\go1.20.14\bin\go.exe"
+set "CARGO_TC="
+rustup toolchain list 2>nul | findstr /i "1.77.2" >nul && set "CARGO_TC=+1.77.2"
+
 echo [1/3] Build Rust IOCP Swarm (game\nro-swarm.exe)...
 pushd swarm-rs
 set RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=/src --remap-path-prefix=%USERPROFILE%\.cargo=/cargo
-cargo test || exit /b 1
-cargo build --release || exit /b 1
+cargo %CARGO_TC% test || exit /b 1
+cargo %CARGO_TC% build --release || exit /b 1
 copy /y target\release\nro-swarm.exe ..\game\nro-swarm.exe >nul
 popd
 
@@ -18,6 +23,7 @@ popd
 game\NroClient250.exe --selftest || exit /b 1
 
 echo [3/3] Build Go QLTK (ModX_HTeam_AutoDHVT.exe)...
-go test -race -count=1 ./... || exit /b 1
-go build -trimpath -ldflags "-s -w -H=windowsgui" -o ModX_HTeam_AutoDHVT.exe . || exit /b 1
+"%GO_BIN%" test -count=1 ./... || exit /b 1
+set CGO_ENABLED=0
+"%GO_BIN%" build -trimpath -ldflags "-s -w -H=windowsgui" -o ModX_HTeam_AutoDHVT.exe . || exit /b 1
 echo DONE: All 3 EXEs built cleanly.

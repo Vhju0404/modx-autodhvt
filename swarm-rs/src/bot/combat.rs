@@ -40,6 +40,11 @@ impl RingCombat {
         self.pending_namek_heal_at_ms = 0;
     }
 
+    pub fn clear_pending_heal(&mut self) {
+        self.pending_namek_heal_sid = None;
+        self.pending_namek_heal_at_ms = 0;
+    }
+
     pub fn maybe_eat_bean(
         &mut self,
         st: &mut SessionState,

@@ -161,7 +161,11 @@ func (m *Manager) GetSummary() model.DashboardSummary {
 	cfg := m.store.GetSettings()
 	rows := m.GetRows()
 	now := model.NowVietnam()
-	curSlot := model.CurrentSlotKey(now, cfg.TournamentType)
+	selectedTypes := cfg.SelectedTournamentTypes()
+	curSlot := ""
+	if activeT, ok := model.ActiveTournamentForHour(selectedTypes, now.Hour()); ok {
+		curSlot = model.CurrentSlotKey(now, activeT)
+	}
 
 	m.mu.RLock()
 	batchRunning := m.batchRunning
@@ -170,7 +174,7 @@ func (m *Manager) GetSummary() model.DashboardSummary {
 
 	sum := model.DashboardSummary{
 		TotalAccounts: len(rows),
-		Schedule:      model.ComputeScheduleInfo(cfg.TournamentType, now),
+		Schedule:      model.ComputeScheduleInfoMulti(selectedTypes, now),
 		BatchRunning:  batchRunning,
 		BatchHeadless: batchHeadless,
 	}
@@ -189,7 +193,7 @@ func (m *Manager) GetSummary() model.DashboardSummary {
 		if row.Runtime.InRing {
 			sum.InRingAccounts++
 		}
-		if row.Runtime.RegisteredSlot == curSlot || row.Account.RegisteredSlot == curSlot {
+		if curSlot != "" && (row.Runtime.RegisteredSlot == curSlot || row.Account.RegisteredSlot == curSlot) {
 			sum.RegisteredNow++
 		}
 		if row.Account.DhvtDone {

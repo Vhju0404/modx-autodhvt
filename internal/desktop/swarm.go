@@ -49,12 +49,19 @@ type SwarmDaemon struct {
 	running bool
 	exePath string
 	resDir  string
-	onExit  func(accountID, reason string)
-	onCrash func(reason string)
+	onExit   func(accountID, reason string)
+	onCrash  func(reason string)
+	onStderr func(line string)
 }
 
 func NewSwarmDaemon(onExit func(accountID, reason string), onCrash func(reason string)) *SwarmDaemon {
 	return &SwarmDaemon{onExit: onExit, onCrash: onCrash}
+}
+
+func (d *SwarmDaemon) SetStderrHandler(fn func(line string)) {
+	d.mu.Lock()
+	d.onStderr = fn
+	d.mu.Unlock()
 }
 
 func (d *SwarmDaemon) PID() int {
@@ -111,6 +118,11 @@ func (d *SwarmDaemon) EnsureStarted(gameExePath string) (int, error) {
 		_ = stdin.Close()
 		return 0, fmt.Errorf("không mở được STDOUT nro-swarm: %w", err)
 	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return 0, fmt.Errorf("không mở được STDERR nro-swarm: %w", err)
+	}
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		return 0, fmt.Errorf("lỗi khởi chạy nro-swarm.exe: %w", err)
@@ -125,6 +137,7 @@ func (d *SwarmDaemon) EnsureStarted(gameExePath string) (int, error) {
 
 	readyCh := make(chan struct{}, 1)
 	go d.readLoop(stdout, readyCh)
+	go d.readStderrLoop(stderr)
 	go func(c *exec.Cmd, myPID int) {
 		waitErr := c.Wait()
 		d.mu.Lock()
@@ -172,6 +185,28 @@ func (d *SwarmDaemon) readLoop(r io.Reader, readyCh chan<- struct{}) {
 			}
 		} else if ev.Ev == "stopped" && ev.AccountID != "" && d.onExit != nil {
 			d.onExit(ev.AccountID, ev.Reason)
+		}
+	}
+}
+
+func (d *SwarmDaemon) readStderrLoop(r io.Reader) {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 8*1024), 64*1024)
+	var lastEmit time.Time
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		if time.Since(lastEmit) < 1500*time.Millisecond {
+			continue
+		}
+		lastEmit = time.Now()
+		d.mu.Lock()
+		fn := d.onStderr
+		d.mu.Unlock()
+		if fn != nil {
+			fn(line)
 		}
 	}
 }

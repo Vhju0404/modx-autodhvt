@@ -7,7 +7,8 @@ use crate::text::fold_vi;
 use crate::world::capsule::{CapsuleNav, CapsuleStep};
 use crate::world::graph::{route_cost, EdgeKind, MapGraph, PortalSide, RouteEdge};
 pub use crate::world::nav_move::{
-    compute_portal_target, fast_nav_move_to, is_at_drop_threshold, is_inside_wp, teleport_to,
+    can_fast_tdlt_blink, compute_portal_target, fast_nav_move_to, is_at_drop_threshold, is_inside_wp,
+    teleport_to, teleport_to_capped,
 };
 use crate::world::shared::{is_air_map, is_offline_map, SharedWorld};
 
@@ -63,7 +64,8 @@ impl Navigator {
             self.cancel();
             return;
         }
-        if self.target_map == Some(goal) && !self.route.is_empty() {
+        // Giữ nguyên mục tiêu/replan/probe/capsule kể cả khi route tạm rỗng trong lúc replan hoặc chờ Capsule.
+        if self.target_map == Some(goal) {
             return;
         }
         self.target_map = Some(goal);
@@ -81,7 +83,34 @@ impl Navigator {
         self.rp_probed = false;
         self.last_progress_ms = 0;
         self.last_change_req_ms = 0;
+        self.last_fail_goal = None;
         self.capsule.reset();
+    }
+
+    pub fn reset_stuck(&mut self, now_ms: i64) {
+        self.target_map = None;
+        self.route.clear();
+        self.penalties.clear();
+        self.step_idx = 0;
+        self.step_started_ms = now_ms;
+        self.step_stalls = 0;
+        self.replan_count = 0;
+        self.portal_probe_mode = 0;
+        self.zone_resync_count = 0;
+        self.npc_menu_step = 0;
+        self.menu_opened_ms = 0;
+        self.drop_nudge_dir = 0;
+        self.last_logged_stall_step = 0;
+        self.rp_probed = false;
+        self.last_progress_ms = now_ms;
+        self.last_change_req_ms = 0;
+        self.last_fail_goal = None;
+        self.capsule.reset();
+    }
+
+    pub fn drain_logs(&mut self, max_items: usize) -> Vec<String> {
+        let take = self.pending_logs.len().min(max_items);
+        self.pending_logs.drain(..take).collect()
     }
 
     pub fn cancel(&mut self) {
@@ -404,6 +433,19 @@ impl Navigator {
             ));
         }
 
+        if st.cy <= 24 && ty > 48 && !is_air_map(st.map_id) && !can_fast_tdlt_blink(st, now_ms) {
+            if now_ms - self.last_move_ms >= 165 {
+                self.last_move_ms = now_ms;
+                let fy_here = st
+                    .map_grid
+                    .as_ref()
+                    .map(|g| g.find_floor_y(&st.tile_types, st.cx, ty))
+                    .unwrap_or(ty);
+                teleport_to_capped(st, st.cx, fy_here, false, 72, out);
+            }
+            return;
+        }
+
         if now_ms - self.last_change_req_ms < 850 {
             return;
         }
@@ -411,22 +453,26 @@ impl Navigator {
         self.last_dst_y = ty;
         let inside_before = is_inside_wp(st.cx, st.cy, &wp, st.map_id);
         if !inside_before {
-            if now_ms - self.last_move_ms < 125 {
+            let fast = can_fast_tdlt_blink(st, now_ms);
+            let move_gap = if fast { 145 } else { 165 };
+            if now_ms - self.last_move_ms < move_gap {
                 return;
             }
             self.last_move_ms = now_ms;
+            let dist_before = (st.cx - tx).abs() + (st.cy - ty).abs();
             let near_portal = (st.cx - tx).abs() <= 96 && (st.cy - ty).abs() <= 96;
-            let hop_cap = if st.reset_point_count >= 2 {
-                48
+            let climbing_air_portal = ty < st.cy && (st.cx - tx).abs() <= 48 && !is_air_map(st.map_id);
+            let hop_cap = if climbing_air_portal {
+                24
             } else if st.reset_point_count >= 1 || near_portal {
-                64
+                48
             } else {
-                116
+                72
             };
             let moved_done = fast_nav_move_to(st, tx, ty, false, hop_cap, now_ms, out);
             self.last_sent_x = st.cx_send;
             self.last_sent_y = st.cy_send;
-            if !moved_done {
+            if !moved_done || (fast && dist_before > 120) {
                 return;
             }
         } else {
@@ -471,11 +517,12 @@ impl Navigator {
         let move_ty = if air && (st.cx - tx).abs() > 64 && st.cy < 360 { st.cy.min(240) } else { ty };
 
         if !is_at_drop_threshold(st.cx, st.cy, tx, ty, map_h, air) {
-            if now_ms - self.last_move_ms < 125 {
+            let move_gap = if can_fast_tdlt_blink(st, now_ms) { 145 } else { 165 };
+            if now_ms - self.last_move_ms < move_gap {
                 return;
             }
             self.last_move_ms = now_ms;
-            let drop_hop = if st.reset_point_count >= 1 { 48 } else { 84 };
+            let drop_hop = if st.reset_point_count >= 1 { 48 } else { 72 };
             let arrived = fast_nav_move_to(st, tx, move_ty, false, drop_hop, now_ms, out);
             if !arrived && !is_at_drop_threshold(st.cx, st.cy, tx, ty, map_h, air) {
                 return;
@@ -545,9 +592,10 @@ impl Navigator {
 
         if let Some(npc) = st.npcs.iter().find(|n| n.template_id as i16 == edge.npc_id).cloned() {
             if (st.cx - npc.x).abs() > 60 || (st.cy - npc.y).abs() > 60 {
-                if now_ms - self.last_move_ms >= 125 {
+                let move_gap = if can_fast_tdlt_blink(st, now_ms) { 145 } else { 165 };
+                if now_ms - self.last_move_ms >= move_gap {
                     self.last_move_ms = now_ms;
-                    let hop = if st.reset_point_count >= 2 { 48 } else { 116 };
+                    let hop = if st.reset_point_count >= 1 { 48 } else { 72 };
                     fast_nav_move_to(st, npc.x, npc.y, true, hop, now_ms, out);
                 }
                 return;

@@ -71,8 +71,9 @@ type Settings struct {
 	AutoRotateProxy    bool   `json:"auto_rotate_proxy"`
 
 	// Cài đặt lõi Đại Hội Võ Thuật (Map 52 -> 51)
-	TournamentType    int    `json:"tournament_type"`     // 0=Nhi đồng, 1=SC1, 2=SC2, 3=SC3, 4=Ngoại hạng
-	AfterLossMode     string `json:"after_loss_mode"`     // "next_slot" | "stop"
+	TournamentType    int    `json:"tournament_type"`            // tương thích ngược (giải đầu trong TournamentTypes)
+	TournamentTypes   []int  `json:"tournament_types,omitempty"` // tập giải được chọn: tập con [0..4]
+	AfterLossMode     string `json:"after_loss_mode"`            // "next_slot" | "stop"
 	StopOnTask20Done  bool   `json:"stop_on_task20_done"` // tự dừng khi xong NV 20.1 ĐHVT
 	GoMap52Early      bool   `json:"go_map52_early"`      // đi sẵn ra Map 52 chờ giờ
 	AutoEatBean       bool   `json:"auto_eat_bean"`       // tự ăn đậu khi HP < 45% hoặc MP < 30%
@@ -117,7 +118,8 @@ func DefaultSettings() Settings {
 		MaxTabs:            20,
 		MaxAccPerProxy:     5,
 		AutoRotateProxy:    true,
-		TournamentType:     4, // Ngoại hạng (12h, 17h, 22h, 23h)
+		TournamentType:     4,        // Ngoại hạng (12h, 17h, 22h, 23h)
+		TournamentTypes:    []int{4}, // mặc định Ngoại hạng; người dùng tích chọn thêm nhiều giải tùy ý
 		AfterLossMode:      AfterLossNextSlot,
 		StopOnTask20Done:   true,
 		GoMap52Early:       true,
@@ -228,9 +230,10 @@ type AccountRow struct {
 
 // ScheduleInfo trạng thái đồng hồ lịch ĐHVT hiện tại để hiển thị sống trên QLTK.
 type ScheduleInfo struct {
-	TournamentType int    `json:"tournament_type"`
-	TournamentName string `json:"tournament_name"`
-	HoursText      string `json:"hours_text"`
+	TournamentType  int    `json:"tournament_type"`
+	TournamentTypes []int  `json:"tournament_types,omitempty"`
+	TournamentName  string `json:"tournament_name"`
+	HoursText       string `json:"hours_text"`
 	Phase          string `json:"phase"` // "register" | "summon" | "fighting" | "waiting"
 	PhaseLabel     string `json:"phase_label"`
 	NextEventLabel string `json:"next_event_label"`

@@ -250,6 +250,8 @@ func (s *Store) GetSettings() model.Settings {
 	if s.Settings.SupportSkills != nil {
 		cp.SupportSkills = append([]int(nil), s.Settings.SupportSkills...)
 	}
+	cp.TournamentTypes = model.NormalizeTournamentTypes(s.Settings.TournamentTypes, s.Settings.TournamentType)
+	cp.TournamentType = cp.TournamentTypes[0]
 	return cp
 }
 

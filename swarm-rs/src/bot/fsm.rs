@@ -1,23 +1,27 @@
 use std::sync::Arc;
 
 use crate::bot::captcha::CaptchaGuard;
-use crate::bot::combat::{find_nearest_opponent, RingCombat};
+use crate::bot::combat::RingCombat;
 use crate::bot::profile::DhvtProfile;
 pub use crate::bot::rules::{
     is_fatal_captcha_error, should_retry_captcha, CAPTCHA_MAX_STUCK_MS,
 };
 use crate::bot::rules::{
-    classify_server_text, find_dhvt_menu_index, in_time_window, is_on_task20_dhvt, is_slot_hour,
-    is_task20_dhvt_finished, local_wall_clock, next_slot_label, tournament_name, DhvtTextSignal,
-    WallClock, ANTI_AFK_INTERVAL_MS, BACK_MIN, FEEDER_TIEBREAK_DELAY_MS, MAP_DHVT, MAP_RING,
-    NPC_GHI_DANH, REG_END_MIN, RING_Y, START_WAIT_MAX_MS, WAIT_RING_GIVEUP_MIN,
+    active_tournament_for_hour, classify_server_text_for_type, find_dhvt_menu_index,
+    in_time_window, is_on_task20_dhvt, is_task20_dhvt_finished, local_wall_clock,
+    next_slot_label_for_types, tournament_name, DhvtTextSignal, WallClock, BACK_MIN, MAP_DHVT,
+    MAP_RING, NPC_GHI_DANH, REG_END_MIN, WAIT_RING_GIVEUP_MIN,
 };
+
+#[path = "fsm_ring.rs"]
+mod fsm_ring;
+use fsm_ring::find_nearest_npc23;
 use crate::proto::codec::Packet;
 use crate::proto::tx;
 use crate::state::SessionState;
 use crate::text::is_system_maintenance_notice;
 use crate::world::graph::MapGraph;
-use crate::world::shared::SharedWorld;
+use crate::world::shared::{is_offline_map, SharedWorld};
 use crate::world::xmap::{teleport_to, Navigator};
 
 #[derive(Debug, Clone)]
@@ -56,6 +60,8 @@ pub struct BotFsm {
     pub attempted_slot: String,
     pub lost_slot: String,
     pub champion_day: String,
+    pub champion_days: [String; 5],
+    pub active_slot_type: usize,
     pub current_round: i32,
     pub wins: i32,
     pub losses: i32,
@@ -74,6 +80,9 @@ pub struct BotFsm {
     // NPC 23 registration pacing & Anti-MKN keep-alive
     nav: Navigator,
     combat: RingCombat,
+    travel_map_id: u16,
+    travel_map_since_ms: i64,
+    xmap_reset_attempts: u8,
     last_open_npc_ms: i64,
     last_menu_pick_ms: i64,
     last_move_ms: i64,
@@ -82,6 +91,9 @@ pub struct BotFsm {
     last_revive_ms: i64,
     npc_open_attempts: u8,
     menu_steps: u8,
+    reg_slot_key: String,
+    reg_slot_picks: u8,
+    last_npc_msg: String,
     done_emitted: bool,
 
     // Captcha lock + retry + 35s watchdog
@@ -90,6 +102,7 @@ pub struct BotFsm {
 
 impl BotFsm {
     pub fn new(profile: DhvtProfile) -> Self {
+        let initial_type = profile.normalized_type();
         Self {
             profile,
             fsm_state: "WaitWorld".into(),
@@ -102,6 +115,8 @@ impl BotFsm {
             attempted_slot: String::new(),
             lost_slot: String::new(),
             champion_day: String::new(),
+            champion_days: Default::default(),
+            active_slot_type: initial_type,
             current_round: 0,
             wins: 0,
             losses: 0,
@@ -117,6 +132,9 @@ impl BotFsm {
             lost_stop_triggered: false,
             nav: Navigator::default(),
             combat: RingCombat::default(),
+            travel_map_id: u16::MAX,
+            travel_map_since_ms: 0,
+            xmap_reset_attempts: 0,
             last_open_npc_ms: -10_000,
             last_menu_pick_ms: -10_000,
             last_move_ms: -10_000,
@@ -125,28 +143,78 @@ impl BotFsm {
             last_revive_ms: -10_000,
             npc_open_attempts: 0,
             menu_steps: 0,
+            reg_slot_key: String::new(),
+            reg_slot_picks: 0,
+            last_npc_msg: String::new(),
             done_emitted: false,
             captcha: CaptchaGuard::default(),
         }
     }
 
     pub fn apply_profile(&mut self, profile: DhvtProfile, _now_ms: i64) {
-        let prev_type = self.profile.normalized_type();
-        let next_type = profile.normalized_type();
+        let prev_types = self.profile.selected_types();
+        let next_types = profile.selected_types();
         self.profile = profile;
-        if prev_type != next_type {
-            self.registered_slot.clear();
+        if prev_types != next_types {
+            let keep_reg = self
+                .registered_slot
+                .rsplit('#')
+                .next()
+                .and_then(|s| s.parse::<usize>().ok())
+                .map_or(false, |t| next_types.contains(&t));
+            if !keep_reg {
+                self.registered_slot.clear();
+            }
             self.attempted_slot.clear();
-            self.lost_slot.clear();
+            self.reg_slot_key.clear();
+            self.reg_slot_picks = 0;
+            self.last_npc_msg.clear();
             self.lost_stop_triggered = false;
+            if !next_types.contains(&self.active_slot_type) {
+                self.active_slot_type = next_types[0];
+            }
         }
+    }
+
+    pub fn resolve_active_type(&self, hour: u8) -> usize {
+        let selected = self.profile.selected_types();
+        active_tournament_for_hour(&selected, hour).unwrap_or_else(|| {
+            if selected.contains(&self.active_slot_type) {
+                self.active_slot_type
+            } else {
+                selected[0]
+            }
+        })
+    }
+
+    pub fn champion_mask_for_day(&self, day: &str) -> [bool; 5] {
+        let mut mask = [false; 5];
+        if day.is_empty() {
+            return mask;
+        }
+        for i in 0..5 {
+            mask[i] = self.champion_days[i] == day;
+        }
+        mask
+    }
+
+    pub fn is_all_selected_champion(&self, day: &str) -> bool {
+        if day.is_empty() {
+            return false;
+        }
+        let selected = self.profile.selected_types();
+        selected.iter().all(|&t| self.champion_days[t.min(4)] == day)
     }
 
     pub fn reset_progress(&mut self) {
         self.registered_slot.clear();
         self.attempted_slot.clear();
+        self.reg_slot_key.clear();
+        self.reg_slot_picks = 0;
+        self.last_npc_msg.clear();
         self.lost_slot.clear();
         self.champion_day.clear();
+        self.champion_days = Default::default();
         self.current_round = 0;
         self.wins = 0;
         self.losses = 0;
@@ -178,13 +246,18 @@ impl BotFsm {
 
     pub fn on_map_loaded(&mut self, map_id: u16, _zone_id: i8, now_ms: i64) {
         self.nav.on_map_loaded(map_id, now_ms);
+        self.combat.clear_pending_heal();
+        self.travel_map_id = map_id;
+        self.travel_map_since_ms = now_ms;
+        self.xmap_reset_attempts = 0;
         self.last_anti_afk_ms = now_ms;
         let clock = local_wall_clock();
         self.handle_map_transition(map_id, clock, now_ms);
     }
 
     pub fn handle_map_transition(&mut self, map_id: u16, clock: WallClock, now_ms: i64) {
-        let t_type = self.profile.normalized_type();
+        let t_type = self.resolve_active_type(clock.hour);
+        self.active_slot_type = t_type;
         if map_id == MAP_RING {
             if !self.in_ring {
                 self.in_ring = true;
@@ -200,6 +273,7 @@ impl BotFsm {
                 self.emit_dhvt_event(
                     "ring_enter",
                     &clock.slot_key(t_type),
+                    t_type,
                     &format!("Lên đài Vòng {} ({})", self.current_round, tournament_name(t_type)),
                 );
             }
@@ -225,10 +299,14 @@ impl BotFsm {
         now_ms: i64,
     ) {
         let on_ring = st.map_id == MAP_RING || self.in_ring;
-        let sig = classify_server_text(raw, on_ring, &st.char_name);
-        let t_type = self.profile.normalized_type();
+        let t_type = self.resolve_active_type(clock.hour);
+        self.active_slot_type = t_type;
+        let sig = classify_server_text_for_type(raw, on_ring, &st.char_name, Some(t_type));
         let slot = clock.slot_key(t_type);
         let short_msg: String = raw.trim().chars().take(120).collect();
+        if !short_msg.is_empty() && self.fsm_state == "RegisterNpc23" {
+            self.last_npc_msg = short_msg.clone();
+        }
 
         match sig {
             DhvtTextSignal::MatchStarted => {
@@ -237,13 +315,13 @@ impl BotFsm {
             }
             DhvtTextSignal::RoundWin => {
                 self.wins += 1;
-                self.emit_dhvt_event("round_win", &slot, &format!("Thắng vòng {}: {}", self.current_round, short_msg));
+                self.emit_dhvt_event("round_win", &slot, t_type, &format!("Thắng vòng {}: {}", self.current_round, short_msg));
             }
             DhvtTextSignal::RoundLoss => {
                 if self.lost_slot != slot {
                     self.lost_slot = slot.clone();
                     self.losses += 1;
-                    self.emit_dhvt_event("round_loss", &slot, &format!("Thua vòng {}: {}", self.current_round, short_msg));
+                    self.emit_dhvt_event("round_loss", &slot, t_type, &format!("Thua vòng {}: {}", self.current_round, short_msg));
                     if self.profile.stop_on_loss() {
                         self.lost_stop_triggered = true;
                     }
@@ -254,18 +332,24 @@ impl BotFsm {
                 self.registered_slot = slot.clone();
                 self.npc_open_attempts = 0;
                 self.menu_steps = 0;
-                self.emit_dhvt_event("registered", &slot, &format!("Đã ghi danh {} ({})", tournament_name(t_type), short_msg));
+                self.reg_slot_picks = 0;
+                self.emit_dhvt_event("registered", &slot, t_type, &format!("Đã ghi danh {} ({})", tournament_name(t_type), short_msg));
             }
             DhvtTextSignal::RegisterFailed => {
                 self.attempted_slot = slot.clone();
                 self.npc_open_attempts = 0;
                 self.menu_steps = 0;
-                self.emit_dhvt_event("register_failed", &slot, &format!("Bỏ khung giờ này: {}", short_msg));
+                self.reg_slot_picks = 0;
+                self.emit_dhvt_event("register_failed", &slot, t_type, &format!("Bỏ khung giờ này: {}", short_msg));
             }
             DhvtTextSignal::ChampionToday => {
-                self.champion_day = clock.day_key();
+                let day = clock.day_key();
+                self.champion_days[t_type.min(4)] = day.clone();
+                if self.is_all_selected_champion(&day) {
+                    self.champion_day = day;
+                }
                 self.attempted_slot = slot.clone();
-                self.emit_dhvt_event("champion", &slot, &format!("Đã vô địch hôm nay: {}", short_msg));
+                self.emit_dhvt_event("champion", &slot, t_type, &format!("Đã vô địch {} hôm nay: {}", tournament_name(t_type), short_msg));
             }
             DhvtTextSignal::None => {}
         }
@@ -326,6 +410,20 @@ impl BotFsm {
             return;
         }
 
+        // 2b. Đang bay tàu vũ trụ liên hành tinh (cmd = -105, Trạm tàu 24/25 -> 26):
+        // bắt buộc bắn transport_now() khi tới hạn, tránh kẹt vĩnh viễn ở st.transport_pending = true.
+        if st.transport_pending {
+            if !st.transport_sent && now_ms >= st.transport_ready_at_ms {
+                st.transport_sent = true;
+                out_pkts.push(tx::transport_now());
+            } else if now_ms >= st.transport_expire_at_ms {
+                st.transport_pending = false;
+            }
+            self.fsm_state = "Transport".into();
+            self.status_text = "Đang đi tàu vũ trụ tới Đại hội võ thuật...".into();
+            return;
+        }
+
         // 3. Đồng bộ chuyển cảnh đài nếu map_id thay đổi trực tiếp trong test/runtime
         if st.map_id == MAP_RING && !self.in_ring {
             self.handle_map_transition(MAP_RING, clock, now_ms);
@@ -369,14 +467,18 @@ impl BotFsm {
             return;
         }
 
-        let t_type = self.profile.normalized_type();
-        let t_name = tournament_name(t_type);
-        let slot = clock.slot_key(t_type);
+        let selected = self.profile.selected_types();
+        let today = clock.day_key();
+        let champ_mask = self.champion_mask_for_day(&today);
 
-        // 7. Vô địch hôm nay
-        if self.champion_day == clock.day_key() {
+        // 7. Vô địch toàn bộ giải đã chọn hôm nay
+        if self.is_all_selected_champion(&today) {
             self.fsm_state = "ChampionDone".into();
-            self.status_text = format!("Đã vô địch {} hôm nay — ngày mai tự đăng ký lại", t_name);
+            self.status_text = if selected.len() == 1 {
+                format!("Đã vô địch {} hôm nay — ngày mai tự đăng ký lại", tournament_name(selected[0]))
+            } else {
+                "Đã vô địch toàn bộ giải đã chọn hôm nay — ngày mai tự đăng ký lại".into()
+            };
             self.stand_near_npc23(st, now_ms, out_pkts);
             return;
         }
@@ -402,36 +504,88 @@ impl BotFsm {
             return;
         }
 
-        // 9. Di chuyển về Map 52 nếu cần (luôn đi sớm nếu go_map52_early, hoặc đang trong giờ giải)
-        let in_slot_hour = is_slot_hour(t_type, clock.hour);
-        let reg_ok = self.registered_slot == slot;
-        let reg_tried = self.attempted_slot == slot;
-        let lost_this_slot = self.lost_slot == slot;
+        // 9. Di chuyển về Map 52 nếu cần (luôn đi sớm nếu go_map52_early, hoặc đang trong giờ của 1 giải đã chọn)
+        let active_opt = active_tournament_for_hour(&selected, clock.hour);
+        let t_type = active_opt.unwrap_or(selected[0]);
+        if active_opt.is_some() {
+            self.active_slot_type = t_type;
+        }
+        let t_name = tournament_name(t_type);
+        let slot = clock.slot_key(t_type);
+        let in_slot_hour = active_opt.is_some();
+        let champ_this_type = in_slot_hour && champ_mask[t_type.min(4)];
+        let reg_ok = in_slot_hour && self.registered_slot == slot;
+        let reg_tried = in_slot_hour && self.attempted_slot == slot;
+        let lost_this_slot = in_slot_hour && self.lost_slot == slot;
         let need_map52 = self.profile.settings.go_map52_early
-            || (in_slot_hour && !lost_this_slot && (clock.minute < REG_END_MIN || reg_ok));
+            || (in_slot_hour && !champ_this_type && !lost_this_slot && (clock.minute < REG_END_MIN || reg_ok));
 
         if need_map52 && st.map_id != MAP_DHVT {
             self.fsm_state = "TravelMap52".into();
             self.status_text = format!("Đang Xmap tới Đại hội võ thuật [52] (hiện Map {})", st.map_id);
+            if self.travel_map_id != st.map_id || self.travel_map_since_ms == 0 {
+                self.travel_map_id = st.map_id;
+                self.travel_map_since_ms = now_ms;
+                self.xmap_reset_attempts = 0;
+            }
+            let stuck_ms = (self.profile.settings.stuck_timeout_sec.clamp(25, 180) as i64) * 1000;
+            let nav_failed = self.nav.last_fail_goal == Some(MAP_DHVT);
+            let nav_timed_out = now_ms - self.travel_map_since_ms >= stuck_ms;
+            if nav_failed || nav_timed_out {
+                self.xmap_reset_attempts = self.xmap_reset_attempts.saturating_add(1);
+                self.travel_map_since_ms = now_ms;
+                st.menu = None;
+                self.nav.reset_stuck(now_ms);
+                if self.xmap_reset_attempts >= 2 {
+                    let msg = format!("Xmap kẹt tại Map {} quá lâu — tự reset & kết nối lại", st.map_id);
+                    self.status_text = msg.clone();
+                    self.force_reconnect_reason = Some(msg);
+                    return;
+                }
+                self.outbound.push(OutboundMsg::Event {
+                    kind: "stuck".into(),
+                    message: format!("Xmap kẹt tại Map {} — tự reset Xmap & thử lại", st.map_id),
+                });
+                if !is_offline_map(st.map_id) {
+                    let alt = if st.zone_id == 0 { 1 } else { 0 };
+                    out_pkts.push(tx::request_change_zone(alt));
+                }
+            }
             self.nav.goto(MAP_DHVT, st.map_id);
             out_pkts.extend(self.nav.tick(st, graph, world, now_ms));
+            for log_line in self.nav.drain_logs(4) {
+                self.outbound.push(OutboundMsg::Event { kind: "log".into(), message: log_line });
+            }
             return;
         }
 
-        // 10. Trạng thái ngoài giờ giải hoặc đã thua / bỏ khung hiện tại
+        // 10. Trạng thái ngoài giờ giải hoặc đã vô địch giải này / đã thua / bỏ khung hiện tại
         if !in_slot_hour {
             self.fsm_state = "WaitSchedule".into();
-            self.status_text = format!("Chờ giải {} lúc {}", t_name, next_slot_label(t_type, clock));
+            self.status_text = format!(
+                "Chờ giải {}",
+                next_slot_label_for_types(&selected, clock, false, &champ_mask)
+            );
+            self.stand_near_npc23(st, now_ms, out_pkts);
+            return;
+        }
+        if champ_this_type {
+            self.fsm_state = "WaitNextSlot".into();
+            self.status_text = format!(
+                "Đã vô địch {} hôm nay — chờ giải {}",
+                t_name,
+                next_slot_label_for_types(&selected, clock, true, &champ_mask)
+            );
             self.stand_near_npc23(st, now_ms, out_pkts);
             return;
         }
         if lost_this_slot {
             self.fsm_state = "WaitNextSlot".into();
             self.status_text = format!(
-                "Đã thua khung {:02}h — chờ giải {} kế tiếp ({})",
-                clock.hour,
+                "Đã thua {} {:02}h — chờ giải {}",
                 t_name,
-                next_slot_label(t_type, clock)
+                clock.hour,
+                next_slot_label_for_types(&selected, clock, true, &champ_mask)
             );
             self.stand_near_npc23(st, now_ms, out_pkts);
             return;
@@ -439,9 +593,10 @@ impl BotFsm {
         if reg_tried && !reg_ok {
             self.fsm_state = "WaitNextSlot".into();
             self.status_text = format!(
-                "Khung {:02}h không ghi danh được — chờ {}",
+                "Khung {} {:02}h không ghi danh được — chờ giải {}",
+                t_name,
                 clock.hour,
-                next_slot_label(t_type, clock)
+                next_slot_label_for_types(&selected, clock, true, &champ_mask)
             );
             self.stand_near_npc23(st, now_ms, out_pkts);
             return;
@@ -452,9 +607,9 @@ impl BotFsm {
             if clock.minute >= WAIT_RING_GIVEUP_MIN && self.slot_entered_ring != slot {
                 self.fsm_state = "WaitNextSlot".into();
                 self.status_text = format!(
-                    "Quá {:02}:45 chưa lên đài — chờ khung {}",
+                    "Quá {:02}:45 chưa lên đài — chờ giải {}",
                     clock.hour,
-                    next_slot_label(t_type, clock)
+                    next_slot_label_for_types(&selected, clock, true, &champ_mask)
                 );
                 self.stand_near_npc23(st, now_ms, out_pkts);
                 return;
@@ -480,10 +635,9 @@ impl BotFsm {
         if clock.minute >= REG_END_MIN {
             self.fsm_state = "WaitNextSlot".into();
             self.status_text = format!(
-                "Quá giờ ghi danh {:02}:24 — chờ giải {} lúc {}",
+                "Quá giờ ghi danh {:02}:24 — chờ giải {}",
                 clock.hour,
-                t_name,
-                next_slot_label(t_type, clock)
+                next_slot_label_for_types(&selected, clock, true, &champ_mask)
             );
             self.stand_near_npc23(st, now_ms, out_pkts);
             return;
@@ -502,16 +656,26 @@ impl BotFsm {
         out_pkts: &mut Vec<Packet>,
     ) {
         self.fsm_state = "RegisterNpc23".into();
+        if self.reg_slot_key != slot {
+            self.reg_slot_key = slot.to_string();
+            self.reg_slot_picks = 0;
+            self.last_npc_msg.clear();
+        }
         let Some((nx, ny)) = find_nearest_npc23(st) else {
             self.status_text = "Map 52 — chưa thấy NPC Ghi danh [23]".into();
             return;
         };
-        if (st.cx - nx).abs() > 55 || (st.cy - ny).abs() > 55 {
-            if now_ms - self.last_move_ms >= 500 {
+        let floor_ny = st
+            .map_grid
+            .as_ref()
+            .map(|g| g.find_floor_y(&st.tile_types, nx, ny))
+            .unwrap_or(ny);
+        if (st.cx - nx).abs() > 55 || (st.cy - floor_ny).abs() > 55 {
+            if now_ms - self.last_move_ms >= 220 {
                 self.last_move_ms = now_ms;
-                let _ = teleport_to(st, nx, ny, false, out_pkts);
+                let _ = teleport_to(st, nx, floor_ny, true, out_pkts);
             }
-            self.status_text = format!("Đang áp sát NPC Ghi danh ({},{})", nx, ny);
+            self.status_text = format!("Đang áp sát NPC Ghi danh ({},{})", nx, floor_ny);
             return;
         }
 
@@ -526,11 +690,17 @@ impl BotFsm {
             }
             if let Some(idx) = find_dhvt_menu_index(&menu.options, t_type) {
                 self.menu_steps += 1;
-                if self.menu_steps > 6 {
+                self.reg_slot_picks = self.reg_slot_picks.saturating_add(1);
+                if self.menu_steps > 6 || self.reg_slot_picks > 6 {
                     self.attempted_slot = slot.to_string();
                     st.menu = None;
                     self.menu_steps = 0;
-                    self.emit_dhvt_event("register_failed", slot, "Vòng lặp menu NPC 23 quá 6 bước");
+                    let note = if self.last_npc_msg.is_empty() {
+                        format!("Không thể ghi danh {} sau {} bước", tournament_name(t_type), self.reg_slot_picks)
+                    } else {
+                        format!("Không thể ghi danh {}: {}", tournament_name(t_type), self.last_npc_msg)
+                    };
+                    self.emit_dhvt_event("register_failed", slot, t_type, &note);
                     return;
                 }
                 self.last_menu_pick_ms = now_ms;
@@ -549,6 +719,7 @@ impl BotFsm {
             self.emit_dhvt_event(
                 "register_failed",
                 slot,
+                t_type,
                 &format!("Menu NPC 23 không có {}: {}", tournament_name(t_type), opts),
             );
             return;
@@ -561,7 +732,7 @@ impl BotFsm {
             if self.npc_open_attempts >= 5 {
                 self.npc_open_attempts = 0;
                 self.attempted_slot = slot.to_string();
-                self.emit_dhvt_event("register_failed", slot, "NPC 23 không phản hồi sau 5 lần mở -> bỏ khung");
+                self.emit_dhvt_event("register_failed", slot, t_type, "NPC 23 không phản hồi sau 5 lần mở -> bỏ khung");
                 return;
             }
             self.npc_open_attempts += 1;
@@ -569,125 +740,6 @@ impl BotFsm {
             self.menu_steps = 0;
             out_pkts.push(tx::open_menu(NPC_GHI_DANH));
             self.status_text = format!("Đang mở NPC Ghi danh (lần {})...", self.npc_open_attempts);
-        }
-    }
-
-    fn tick_on_ring(
-        &mut self,
-        st: &mut SessionState,
-        world: &Arc<SharedWorld>,
-        clock: WallClock,
-        now_ms: i64,
-        out_pkts: &mut Vec<Packet>,
-    ) {
-        let t_type = self.profile.normalized_type();
-        let slot = clock.slot_key(t_type);
-
-        if st.is_die || st.hp <= 0 {
-            if self.lost_slot != slot {
-                self.lost_slot = slot.clone();
-                self.losses += 1;
-                self.emit_dhvt_event("round_loss", &slot, &format!("Bị hạ trên đài (vòng {})", self.current_round));
-                if self.profile.stop_on_loss() {
-                    self.lost_stop_triggered = true;
-                }
-            }
-            self.fsm_state = "Revive".into();
-            self.status_text = "Bị hạ trên đài — đang hồi sinh về nhà".into();
-            if now_ms - self.last_revive_ms >= 2000 {
-                self.last_revive_ms = now_ms;
-                out_pkts.push(tx::return_town_from_dead());
-            }
-            return;
-        }
-
-        // Vừa lên đài: dịch tới cao độ sàn y = 312
-        if !self.ring_y_aligned && now_ms - self.ring_entered_ms < 3000 && (st.cy - RING_Y).abs() > 28 {
-            if now_ms - self.last_move_ms >= 800 {
-                self.last_move_ms = now_ms;
-                let _ = teleport_to(st, st.cx, RING_Y, false, out_pkts);
-            }
-            self.fsm_state = "OnRingWaitStart".into();
-            self.status_text = format!("Vòng {} — căn vị trí sàn y=312...", self.current_round);
-            return;
-        }
-        self.ring_y_aligned = true;
-
-        // Acc Kẹp: đứng yên cho Acc Đánh hạ; nếu gặp Kẹp/AFK (8s chưa mất máu) thì acc char_id nhỏ tự đánh dứt điểm
-        if self.profile.is_feeder() {
-            if self.ring_initial_hp <= 0 && st.hp > 0 {
-                self.ring_initial_hp = st.hp;
-            }
-            let fight_start_ms = if self.ring_started_at_ms > 0 {
-                self.ring_started_at_ms
-            } else {
-                self.ring_entered_ms + START_WAIT_MAX_MS
-            };
-            let fight_elapsed_ms = now_ms - fight_start_ms;
-            let untouched = self.ring_initial_hp <= 0 || st.hp >= self.ring_initial_hp;
-            let should_tiebreak = untouched
-                && find_nearest_opponent(st).map_or(false, |opp| {
-                    (fight_elapsed_ms >= FEEDER_TIEBREAK_DELAY_MS && st.char_id < opp.char_id)
-                        || fight_elapsed_ms >= 20_000
-                });
-            if should_tiebreak {
-                self.fsm_state = "OnRingFight".into();
-                let act = self.combat.step_fight(st, &self.profile, world, now_ms, out_pkts);
-                self.status_text = format!("Kẹp gặp Kẹp/AFK — {}", act);
-                return;
-            }
-            self.fsm_state = "OnRingFeeder".into();
-            self.status_text = format!("Acc Kẹp (Vòng {}) — đứng yên trên đài", self.current_round);
-            return;
-        }
-
-        // Chờ đúng chữ "Trận đấu bắt đầu" (tối đa 25s)
-        if !self.ring_started && now_ms - self.ring_entered_ms < START_WAIT_MAX_MS {
-            let wait_s = ((START_WAIT_MAX_MS - (now_ms - self.ring_entered_ms)) / 1000).max(1);
-            self.fsm_state = "OnRingWaitStart".into();
-            self.status_text = format!("Vòng {} — chờ \"Trận đấu bắt đầu\" (tối đa {}s)", self.current_round, wait_s);
-            return;
-        }
-
-        self.fsm_state = "OnRingFight".into();
-        self.status_text = self.combat.step_fight(st, &self.profile, world, now_ms, out_pkts);
-    }
-
-    fn stand_near_npc23(&mut self, st: &mut SessionState, now_ms: i64, out_pkts: &mut Vec<Packet>) {
-        let max_w = st.map_grid.as_ref().map(|g| (g.pxw() - 40).max(80)).unwrap_or(1200);
-        if st.map_id == MAP_DHVT {
-            if let Some((nx, ny)) = find_nearest_npc23(st) {
-                if (st.cx - nx).abs() > 55 || (st.cy - ny).abs() > 55 {
-                    if now_ms - self.last_move_ms >= 1500 {
-                        self.last_move_ms = now_ms;
-                        self.last_anti_afk_ms = now_ms;
-                        let _ = teleport_to(st, nx, ny, false, out_pkts);
-                    }
-                    return;
-                }
-                if self.last_anti_afk_ms == 0 {
-                    self.last_anti_afk_ms = now_ms;
-                }
-                if now_ms - self.last_anti_afk_ms >= ANTI_AFK_INTERVAL_MS {
-                    self.last_anti_afk_ms = now_ms;
-                    self.last_move_ms = now_ms;
-                    self.anti_afk_dir = -self.anti_afk_dir;
-                    let tx = (nx + self.anti_afk_dir * 24).clamp(40, max_w);
-                    let _ = teleport_to(st, tx, ny, false, out_pkts);
-                }
-            }
-            return;
-        }
-        // Anti-MKN khi đứng chờ ngoài Map 52 (WaitWindow / ChampionDone)
-        if self.last_anti_afk_ms == 0 {
-            self.last_anti_afk_ms = now_ms;
-        }
-        if now_ms - self.last_anti_afk_ms >= ANTI_AFK_INTERVAL_MS {
-            self.last_anti_afk_ms = now_ms;
-            self.last_move_ms = now_ms;
-            self.anti_afk_dir = -self.anti_afk_dir;
-            let tx = (st.cx + self.anti_afk_dir * 24).clamp(40, max_w);
-            let _ = teleport_to(st, tx, st.cy, false, out_pkts);
         }
     }
 
@@ -704,11 +756,11 @@ impl BotFsm {
         )
     }
 
-    fn emit_dhvt_event(&mut self, kind: &str, slot: &str, msg: &str) {
+    pub(super) fn emit_dhvt_event(&mut self, kind: &str, slot: &str, t_type: usize, msg: &str) {
         self.outbound.push(OutboundMsg::DhvtEvent {
             kind: kind.into(),
             slot: slot.into(),
-            tournament_type: self.profile.normalized_type() as u8,
+            tournament_type: t_type.min(4) as u8,
             round: self.current_round,
             wins: self.wins,
             losses: self.losses,
@@ -731,12 +783,4 @@ impl BotFsm {
             });
         }
     }
-}
-
-fn find_nearest_npc23(st: &SessionState) -> Option<(i16, i16)> {
-    st.npcs
-        .iter()
-        .filter(|n| n.template_id as i16 == NPC_GHI_DANH)
-        .min_by_key(|n| (st.cx - n.x).abs() as i32 + (st.cy - n.y).abs() as i32)
-        .map(|n| (n.x, n.y))
 }

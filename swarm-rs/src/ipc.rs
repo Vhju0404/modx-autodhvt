@@ -226,7 +226,8 @@ impl HubBridge {
     }
 
     pub fn send_telemetry(&self, st: &SessionState, fsm: &BotFsm) {
-        let today = crate::bot::rules::local_wall_clock().day_key();
+        let now_clk = crate::bot::rules::local_wall_clock();
+        let today = now_clk.day_key();
         let body = TelemetryBody {
             char_id: st.char_id,
             char_name: &st.char_name,
@@ -247,12 +248,12 @@ impl HubBridge {
             task_count: st.task.count,
             task_sub: st.task.current_sub_name(),
             dhvt_role: &fsm.profile.dhvt_role,
-            tournament_type: fsm.profile.normalized_type() as u8,
+            tournament_type: fsm.resolve_active_type(now_clk.hour) as u8,
             registered_slot: &fsm.registered_slot,
             round: fsm.current_round,
             wins: fsm.wins,
             losses: fsm.losses,
-            champion_today: !fsm.champion_day.is_empty() && fsm.champion_day == today,
+            champion_today: fsm.is_all_selected_champion(&today),
             in_ring: fsm.in_ring,
             fsm_state: &fsm.fsm_state,
             status_text: &fsm.status_text,

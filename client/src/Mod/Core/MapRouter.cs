@@ -65,12 +65,22 @@ namespace Mod.Core
         {
             if (goalMapId < 0) return false;
             if (GameOps.InGame && TileMap.mapID == goalMapId) { Cancel(); return true; }
-            if (targetMapId == goalMapId && activeRoute != null && activeRoute.Count > 0) return true;
+            if (targetMapId == goalMapId) return true;
             targetMapId = goalMapId; activeRoute = null; stepIndex = 0; stepStalls = 0; replanCount = 0;
             stepStartedAtMs = 0; menuOpened = false; menuOpenedAtMs = 0; npcMenuStep = 0; dropNudgeDir = 0; lastMapChangeReqMs = 0; mapChangeAttempts = 0;
             portalProbeMode = 0; zoneResyncCountOnMap = 0; lastLoggedStallStep = -1; lastProgressAtMs = 0; rpProbedOnMap = false;
+            lastNavFailGoal = -1;
             capsule.Reset();
             return true;
+        }
+
+        public void ResetStuck(long nowMs)
+        {
+            Graph.ClearPenalties();
+            lastNavFailGoal = -1;
+            Cancel();
+            stepStartedAtMs = nowMs;
+            lastProgressAtMs = nowMs;
         }
 
         public void Cancel()
@@ -568,14 +578,18 @@ namespace Mod.Core
             }
 
             bool inBox = IsInsideWaypoint(me.cx, me.cy, wp.minX, wp.minY, wp.maxX, wp.maxY, TileMap.mapID, isAir);
-            if (!inBox && lastPortalMoveAtMs > 0 && nowMs - lastPortalMoveAtMs < 125L)
+            bool fast = IsTdltActiveForNav() && !GameOps.IsTdltBlinkPaused(nowMs) && !GameOps.IsResetPointSettling(nowMs);
+            long moveGap = fast ? 145L : 165L;
+            if (!inBox && lastPortalMoveAtMs > 0 && nowMs - lastPortalMoveAtMs < moveGap)
                 return;
+            int distBefore = System.Math.Abs(me.cx - tx) + System.Math.Abs(me.cy - ty);
             bool nearPortal = System.Math.Abs(me.cx - tx) <= 96 && System.Math.Abs(me.cy - ty) <= 96;
-            int hopCap = GameOps.ResetPointCountOnMap >= 2 ? 48 : ((GameOps.ResetPointCountOnMap >= 1 || nearPortal) ? 64 : 116);
+            bool climbAir = ty < me.cy && System.Math.Abs(me.cx - tx) <= 48 && !isAir;
+            int hopCap = climbAir ? 24 : ((GameOps.ResetPointCountOnMap >= 1 || nearPortal) ? 48 : 72);
             ExecuteAtomicTransition(
                 Char.ischangingMap,
                 inBox,
-                () => { lastPortalMoveAtMs = nowMs; return FastNavMoveTo(tx, ty, snapFloor: false, hopCap, nowMs); },
+                () => { lastPortalMoveAtMs = nowMs; bool done = FastNavMoveTo(tx, ty, snapFloor: false, hopCap, nowMs); return done && !(fast && distBefore > 120); },
                 () => IsInsideWaypoint(me.cx, me.cy, wp.minX, wp.minY, wp.maxX, wp.maxY, TileMap.mapID, isAir),
                 () => ActionGate.TryPass(ActionChannel.Move),
                 ForceSendCharMove,
@@ -617,9 +631,10 @@ namespace Mod.Core
             int moveTy = (isAir && System.Math.Abs(me.cx - tx) > 64 && me.cy < 360) ? System.Math.Min(me.cy, 240) : ty;
 
             bool reachedDrop = IsAtDropThreshold(me.cx, me.cy, tx, ty, TileMap.pxh, isAir);
-            if (!reachedDrop && lastPortalMoveAtMs > 0 && nowMs - lastPortalMoveAtMs < 125L)
+            long dropGap = IsTdltActiveForNav() ? 145L : 165L;
+            if (!reachedDrop && lastPortalMoveAtMs > 0 && nowMs - lastPortalMoveAtMs < dropGap)
                 return;
-            int dropHop = GameOps.ResetPointCountOnMap >= 1 ? 48 : 84;
+            int dropHop = GameOps.ResetPointCountOnMap >= 1 ? 48 : 72;
             ExecuteAtomicTransition(
                 Char.ischangingMap,
                 reachedDrop,
@@ -683,10 +698,11 @@ namespace Mod.Core
                 bool isAir = TileMap.isInAirMap();
                 if (me != null && (System.Math.Abs(me.cx - npc.cx) + System.Math.Abs(me.cy - npc.cy)) > 60)
                 {
-                    if (lastPortalMoveAtMs == 0 || nowMs - lastPortalMoveAtMs >= 125L)
+                    long npcGap = IsTdltActiveForNav() ? 145L : 165L;
+                    if (lastPortalMoveAtMs == 0 || nowMs - lastPortalMoveAtMs >= npcGap)
                     {
                         lastPortalMoveAtMs = nowMs;
-                        int hop = GameOps.ResetPointCountOnMap >= 2 ? 48 : 116;
+                        int hop = GameOps.ResetPointCountOnMap >= 1 ? 48 : 72;
                         FastNavMoveTo(npc.cx, npc.cy, snapFloor: !isAir, hop, nowMs);
                     }
                     return;

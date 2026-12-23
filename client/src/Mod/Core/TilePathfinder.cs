@@ -58,7 +58,7 @@ namespace Mod.Core
             if (tmw <= 0 || tmh <= 0 || types == null || types.Length < tmw * tmh || tmw * tmh > MaxGridCells)
                 return false;
 
-            int hop = System.Math.Clamp(maxHopPx, 48, 200);
+            int hop = System.Math.Clamp(maxHopPx, 24, 144);
             int dx = System.Math.Abs(dstX - curX);
             int dy = System.Math.Abs(dstY - curY);
             if (dx <= 4 && dy <= 4)
@@ -69,8 +69,9 @@ namespace Mod.Core
                 return true;
             }
             bool isAxisOrTiny = dx <= 16 || dy <= 16 || (dx <= 24 && dy <= 24);
+            bool segBlockTop = dstY >= curY;
             if (isAxisOrTiny && dx <= hop && dy <= hop
-                && IsSegmentClear(tmw, tmh, types, curX, curY, dstX, dstY, blockTop: true))
+                && IsSegmentClear(tmw, tmh, types, curX, curY, dstX, dstY, blockTop: segBlockTop))
             {
                 nextX = dstX;
                 nextY = dstY;
@@ -78,8 +79,6 @@ namespace Mod.Core
                 return true;
             }
 
-            if (TryBfsHop(tmw, tmh, types, curX, curY, dstX, dstY, hop, blockTop: true, out nextX, out nextY, out reachedDest))
-                return true;
             return TryBfsHop(tmw, tmh, types, curX, curY, dstX, dstY, hop, blockTop: false, out nextX, out nextY, out reachedDest);
         }
 
@@ -98,9 +97,12 @@ namespace Mod.Core
             int goalGy = System.Math.Clamp(System.Math.Max(0, dstY - 1) / TileSize, 0, tmh - 1);
 
             int rawStartGx = startGx, rawStartGy = startGy;
-            if (!FindNearestOpenCell(tmw, tmh, types, startGx, startGy, blockTop, out startGx, out startGy))
+            if (!FindNearestOpenCell(tmw, tmh, types, startGx, startGy, true, out startGx, out startGy)
+                && !FindNearestOpenCell(tmw, tmh, types, rawStartGx, rawStartGy, false, out startGx, out startGy))
                 return false;
-            if (!FindNearestOpenCell(tmw, tmh, types, goalGx, goalGy, blockTop, out goalGx, out goalGy))
+            int rawGoalGx = goalGx, rawGoalGy = goalGy;
+            if (!FindNearestOpenCell(tmw, tmh, types, goalGx, goalGy, true, out goalGx, out goalGy)
+                && !FindNearestOpenCell(tmw, tmh, types, rawGoalGx, rawGoalGy, false, out goalGx, out goalGy))
                 return false;
 
             int total = tmw * tmh;
@@ -117,7 +119,9 @@ namespace Mod.Core
             }
             if (startGx != rawStartGx || startGy != rawStartGy)
             {
-                int escX = System.Math.Clamp(startGx * TileSize + 12, 2, maxPxX);
+                int escX = startGx == rawStartGx
+                    ? System.Math.Clamp(curX, 2, maxPxX)
+                    : System.Math.Clamp(startGx * TileSize + 12, 2, maxPxX);
                 int escPy = (types[startIdx] & TileMap.T_TOP) != 0 ? startGy * TileSize : (startGy + 1) * TileSize;
                 int escY = System.Math.Clamp(escPy, 2, maxPxY);
                 if (System.Math.Abs(escX - curX) > 4 || System.Math.Abs(escY - curY) > 4)
@@ -153,7 +157,8 @@ namespace Mod.Core
                     if (vx < 0 || vy < 0 || vx >= tmw || vy >= tmh) continue;
                     int v = vy * tmw + vx;
                     if (parent[v] != -1) continue;
-                    if (IsBlockedTile(tmw, tmh, types, vx, vy, blockTop)) continue;
+                    bool blockTopEdge = blockTop || dys[d] != -1;
+                    if (IsBlockedTile(tmw, tmh, types, vx, vy, blockTopEdge)) continue;
                     parent[v] = u;
                     queue[tail++] = v;
                 }
@@ -207,6 +212,7 @@ namespace Mod.Core
             nextX = System.Math.Clamp(cTileX * TileSize + 12, 2, maxPxX);
             int chosenPy = (types[chosen] & TileMap.T_TOP) != 0 ? cTileY * TileSize : (cTileY + 1) * TileSize;
             nextY = System.Math.Clamp(chosenPy, 2, maxPxY);
+            if (System.Math.Abs(nextX - curX) <= 2 && System.Math.Abs(nextY - curY) <= 2) return false;
             reachedDest = false;
             return true;
         }
@@ -214,6 +220,18 @@ namespace Mod.Core
         private static bool FindNearestOpenCell(int tmw, int tmh, int[] types, int gx, int gy, bool blockTop, out int ox, out int oy)
         {
             if (!IsBlockedTile(tmw, tmh, types, gx, gy, blockTop)) { ox = gx; oy = gy; return true; }
+            for (int ny = gy - 1; ny >= 0; ny--)
+                if (!IsBlockedTile(tmw, tmh, types, gx, ny, blockTop)) { ox = gx; oy = ny; return true; }
+            for (int dx = 1; dx <= 6; dx++)
+            {
+                for (int s = -1; s <= 1; s += 2)
+                {
+                    int nx = gx + dx * s;
+                    if (nx < 0 || nx >= tmw) continue;
+                    for (int ny = gy; ny >= 0; ny--)
+                        if (!IsBlockedTile(tmw, tmh, types, nx, ny, blockTop)) { ox = nx; oy = ny; return true; }
+                }
+            }
             for (int r = 1; r <= 3; r++)
             {
                 for (int dy = -r; dy <= r; dy++)

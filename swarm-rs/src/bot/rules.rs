@@ -139,6 +139,70 @@ pub fn is_slot_hour(t_type: usize, hour: u8) -> bool {
     TOURNAMENT_HOURS[t_type.min(4)].contains(&hour)
 }
 
+pub fn active_tournament_for_hour(types: &[usize], hour: u8) -> Option<usize> {
+    for &t in types {
+        let idx = t.min(4);
+        if is_slot_hour(idx, hour) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// Tìm khung giờ kế tiếp sớm nhất trên toàn bộ các giải đã chọn (có thể bỏ qua giờ hiện tại hoặc giải đã vô địch hôm nay).
+pub fn next_slot_for_types(
+    types: &[usize],
+    clock: WallClock,
+    exclude_current_hour: bool,
+    skip_today_types: &[bool; 5],
+) -> (u8, usize, bool) {
+    let fallback = types.first().copied().unwrap_or(4).min(4);
+    let mut best_today: Option<(u8, usize)> = None;
+    for &raw_t in types {
+        let t = raw_t.min(4);
+        if skip_today_types[t] {
+            continue;
+        }
+        for &h in TOURNAMENT_HOURS[t] {
+            let valid = h > clock.hour || (!exclude_current_hour && h == clock.hour && clock.minute < REG_END_MIN);
+            if valid && best_today.map_or(true, |(bh, _)| h < bh) {
+                best_today = Some((h, t));
+            }
+        }
+    }
+    if let Some((h, t)) = best_today {
+        return (h, t, false);
+    }
+    let mut best_tomorrow: Option<(u8, usize)> = None;
+    for &raw_t in types {
+        let t = raw_t.min(4);
+        for &h in TOURNAMENT_HOURS[t] {
+            if best_tomorrow.map_or(true, |(bh, _)| h < bh) {
+                best_tomorrow = Some((h, t));
+            }
+        }
+    }
+    if let Some((h, t)) = best_tomorrow {
+        (h, t, true)
+    } else {
+        (TOURNAMENT_HOURS[fallback][0], fallback, true)
+    }
+}
+
+pub fn next_slot_label_for_types(
+    types: &[usize],
+    clock: WallClock,
+    exclude_current_hour: bool,
+    skip_today_types: &[bool; 5],
+) -> String {
+    let (h, t, tomorrow) = next_slot_for_types(types, clock, exclude_current_hour, skip_today_types);
+    if tomorrow {
+        format!("{} lúc {:02}:00 ngày mai", tournament_name(t), h)
+    } else {
+        format!("{} lúc {:02}:00", tournament_name(t), h)
+    }
+}
+
 pub fn in_time_window(clock: WallClock, enabled: bool, h1: u8, m1: u8, h2: u8, m2: u8) -> bool {
     if !enabled {
         return true;
@@ -153,6 +217,7 @@ pub fn in_time_window(clock: WallClock, enabled: bool, h1: u8, m1: u8, h2: u8, m
     }
 }
 
+#[allow(dead_code)]
 pub fn next_slot_label(t_type: usize, clock: WallClock) -> String {
     let hours = TOURNAMENT_HOURS[t_type.min(4)];
     for &h in hours {
@@ -216,7 +281,34 @@ pub fn is_exhausted_win_for_me(folded: &str, my_char_name: &str) -> bool {
     rest.starts_with(&format!("{}dathang", my_name))
 }
 
+/// Kiểm tra thông báo "Bạn chỉ có thể tham gia giải ..." từ NPC 23:
+/// nếu liệt kê rõ giải hợp lệ mà KHÔNG chứa giải đang muốn đăng ký (`t_type`) -> acc không đủ/vượt ngưỡng SM cho giải này.
+pub fn is_excluded_by_eligible_notice(folded: &str, t_type: usize) -> bool {
+    let Some(pos) = folded.find("chicothethamgia") else {
+        return false;
+    };
+    let rest = &folded[pos + "chicothethamgia".len()..];
+    let mentions_any = rest.contains("nhidong")
+        || rest.contains("sieucap")
+        || rest.contains("ngoaihang")
+        || rest.contains("sieuhang");
+    if !mentions_any {
+        return false;
+    }
+    let key = TOURNAMENT_MENU_KEYS[t_type.min(4)];
+    !rest.contains(key)
+}
+
 pub fn classify_server_text(raw: &str, on_ring: bool, my_char_name: &str) -> DhvtTextSignal {
+    classify_server_text_for_type(raw, on_ring, my_char_name, None)
+}
+
+pub fn classify_server_text_for_type(
+    raw: &str,
+    on_ring: bool,
+    my_char_name: &str,
+    t_type: Option<usize>,
+) -> DhvtTextSignal {
     let f = fold_vi(raw);
     if f.is_empty() {
         return DhvtTextSignal::None;
@@ -240,15 +332,31 @@ pub fn classify_server_text(raw: &str, on_ring: bool, my_char_name: &str) -> Dhv
     {
         return DhvtTextSignal::RegisteredOk;
     }
-    if !on_ring
-        && (f.contains("khongdusucmanh")
+    if !on_ring {
+        if let Some(tt) = t_type {
+            if is_excluded_by_eligible_notice(&f, tt) {
+                return DhvtTextSignal::RegisterFailed;
+            }
+        }
+        if f.contains("khongdusucmanh")
             || f.contains("vuotquasucmanh")
-            || (f.contains("khongdu") && f.contains("vang"))
-            || (f.contains("hethan") && f.contains("dangky"))
+            || f.contains("sucmanhquacao")
+            || f.contains("quasucmanh")
+            || (f.contains("vuotqua") && f.contains("sucmanh"))
+            || f.contains("khongthethamgia")
+            || f.contains("khongthedangky")
+            || f.contains("khongthedangki")
+            || f.contains("khongtheghidanh")
+            || (f.contains("khongdu") && (f.contains("vang") || f.contains("ngoc")))
+            || (f.contains("thieu") && (f.contains("vang") || f.contains("ngoc")))
+            || (f.contains("hethan") && (f.contains("dangky") || f.contains("dangki")))
             || f.contains("dahetgio")
-            || (f.contains("baotri") && f.contains("phut")))
-    {
-        return DhvtTextSignal::RegisterFailed;
+            || f.contains("hetgiodangky")
+            || f.contains("hetgiodangki")
+            || (f.contains("baotri") && f.contains("phut"))
+        {
+            return DhvtTextSignal::RegisterFailed;
+        }
     }
     if on_ring && (f.contains("thatbai") || f.contains("bandathua") || f.contains("biloai")) {
         return DhvtTextSignal::RoundLoss;

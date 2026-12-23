@@ -414,3 +414,212 @@ fn dst_feeder_tiebreak_and_stray_menu_guard() {
     assert_eq!(fsm2.fsm_state, "OnRingFeeder", "damaged feeder must stay passive for fighter");
     assert!(pkts.is_empty());
 }
+
+#[test]
+fn parse_tile_set_keeps_36_valid_sets_when_header_claims_37() {
+    use crate::proto::codec::{Packet, Writer};
+    use crate::proto::rx::handle_packet;
+
+    let mut w = Writer::with_capacity(512);
+    w.write_u8(37); // TeaMobi v250 header claims 37 sets
+    for _ in 0..36 {
+        w.write_u8(1); // 1 rule per set
+        w.write_i32(2); // T_TOP = 2
+        w.write_u8(2); // 2 tile indices
+        w.write_u8(1);
+        w.write_u8(2);
+    }
+    // Byte stream ends cleanly after set 35 (0 bytes for set 36), identical to live Super 3 capture (1670B)
+    let pkt = Packet { cmd: -82, data: w.into_bytes() };
+    let world = SharedWorld::load(std::path::Path::new("."));
+    let mut st = SessionState::default();
+    let _ = handle_packet(&pkt, &mut st, &world, 100);
+    assert!(world.has_tile_sets(), "must retain all 36 parsed tile sets instead of discarding on EOF at set 36");
+    assert_eq!(world.tile_sets.read().unwrap().sets.len(), 36);
+}
+
+#[test]
+fn rx_cmd122_sets_login_delay_and_cmd32_chat_feeds_info_queue() {
+    use crate::proto::codec::{Packet, Writer};
+    use crate::proto::rx::handle_packet;
+
+    let world = dummy_world();
+    let mut st = SessionState::default();
+
+    // cmd = 122 (LOGIN_DE = 5s)
+    let mut w122 = Writer::with_capacity(4);
+    w122.write_i16(5);
+    let _ = handle_packet(&Packet { cmd: 122, data: w122.into_bytes() }, &mut st, &world, 100);
+    assert_eq!(st.login_delay_secs, Some(5));
+
+    // cmd = 32 (NPC menu with chat notice)
+    let mut w32 = Writer::with_capacity(64);
+    w32.write_i16(NPC_GHI_DANH);
+    w32.write_utf("Đã hết hạn đăng ký thi đấu");
+    w32.write_u8(1);
+    w32.write_utf("Đóng");
+    let _ = handle_packet(&Packet { cmd: 32, data: w32.into_bytes() }, &mut st, &world, 200);
+    assert!(st.pending_info_queue.iter().any(|s| s.contains("hết hạn đăng ký")));
+}
+
+#[test]
+fn dst_transport_pending_sends_transport_now_and_never_deadlocks() {
+    use crate::proto::codec::{Packet, Writer};
+    use crate::proto::rx::handle_packet;
+
+    let world = dummy_world();
+    let graph = MapGraph::nro_default();
+    let mut st = make_inworld_state(24); // Trạm tàu Trái Đất -> bay sang Xayda (26)
+    let mut fsm = BotFsm::new(DhvtProfile::default());
+    let clk = WallClock { year: 2026, month: 12, day: 23, hour: 10, minute: 5, second: 0 };
+
+    // Server gửi cmd=-105 (type=1 tàu vũ trụ nhanh, 600ms)
+    let mut w105 = Writer::with_capacity(4);
+    w105.write_i16(5);
+    w105.write_i8(1);
+    let _ = handle_packet(&Packet { cmd: -105, data: w105.into_bytes() }, &mut st, &world, 1000);
+    assert!(st.transport_pending);
+
+    let mut pkts = Vec::new();
+    fsm.tick_with_clock(&mut st, &world, &graph, clk, 1200, &mut pkts);
+    assert_eq!(fsm.fsm_state, "Transport");
+    assert!(pkts.is_empty(), "must wait until transport_ready_at_ms");
+
+    fsm.tick_with_clock(&mut st, &world, &graph, clk, 1700, &mut pkts);
+    assert!(pkts.iter().any(|p| p.cmd == -105), "must emit tx::transport_now() (-105) to complete spaceship trip");
+    assert!(st.transport_sent);
+
+    // Fallback timeout clears transport_pending if server drops -24
+    pkts.clear();
+    fsm.tick_with_clock(&mut st, &world, &graph, clk, 20_000, &mut pkts);
+    assert!(!st.transport_pending, "transport_pending must auto-expire to prevent infinite deadlock");
+}
+
+#[test]
+fn dst_xmap_goto_preserves_probe_mode_and_resets_when_stuck() {
+    let world = dummy_world();
+    let graph = MapGraph::nro_default();
+    let mut st = make_inworld_state(15); // Đồi hoang -> Map 52
+    st.map_entered_ms = 0;
+    let mut prof: DhvtProfile = serde_json::from_str(r#"{"settings":{"check_lag_sec":30}}"#).unwrap();
+    assert_eq!(prof.settings.stuck_timeout_sec, 30, "must honor Go check_lag_sec alias");
+    prof.settings.go_map52_early = true;
+
+    let mut fsm = BotFsm::new(prof);
+    let clk = WallClock { year: 2026, month: 12, day: 23, hour: 10, minute: 5, second: 0 };
+    let mut pkts = Vec::new();
+
+    // Tick 1 at t=1000 starts TravelMap52
+    fsm.tick_with_clock(&mut st, &world, &graph, clk, 1_000, &mut pkts);
+    assert_eq!(fsm.fsm_state, "TravelMap52");
+
+    // Stuck > 30s on same Map 15 -> 1st reset emits stuck event + zone switch (cmd=21) without reconnect
+    pkts.clear();
+    fsm.tick_with_clock(&mut st, &world, &graph, clk, 32_000, &mut pkts);
+    assert!(pkts.iter().any(|p| p.cmd == 21), "1st Xmap stuck reset must request zone switch");
+    assert!(fsm.force_reconnect_reason.is_none());
+
+    // Stuck another 30s on same Map 15 -> 2nd reset triggers clean reconnect
+    pkts.clear();
+    fsm.tick_with_clock(&mut st, &world, &graph, clk, 63_000, &mut pkts);
+    assert!(fsm.force_reconnect_reason.is_some(), "2nd consecutive Xmap stuck must trigger clean reconnect");
+}
+
+#[test]
+fn dst_map52_stand_near_npc23_snaps_to_floor_not_underground_y339() {
+    use crate::world::shared::{MapGrid, T_TOP};
+
+    let world = dummy_world();
+    let graph = MapGraph::nro_default();
+    let mut st = make_inworld_state(MAP_DHVT);
+    // 40x20 grid (960x480px) with solid floor T_TOP at row 14 (y = 336)
+    let tmw = 40u16;
+    let tmh = 20u16;
+    let mut types = vec![0i32; (tmw * tmh) as usize];
+    for x in 0..tmw as usize {
+        types[14 * tmw as usize + x] = T_TOP;
+    }
+    st.map_grid = Some(Arc::new(MapGrid { tmw, tmh, maps: vec![0; (tmw * tmh) as usize] }));
+    st.tile_types = types;
+    st.cx = 560;
+    st.cy = 336;
+    // NPC 23 stored at ny + 3 = 339 (3px underground)
+    st.npcs = vec![NpcState { template_id: NPC_GHI_DANH as i8, x: 492, y: 339, status: 14 }];
+
+    let mut fsm = BotFsm::new(DhvtProfile::default());
+    let clk_wait = WallClock { year: 2026, month: 12, day: 23, hour: 10, minute: 5, second: 0 };
+    let mut pkts = Vec::new();
+    fsm.tick_with_clock(&mut st, &world, &graph, clk_wait, 1_000, &mut pkts);
+    assert_eq!(st.cy, 336, "approaching NPC 23 on Map 52 must snap to floor y=336, never underground y=339");
+}
+
+#[test]
+fn dst_multi_tournament_registers_all_selected_and_handles_gem_fail_and_per_type_champion() {
+    let world = dummy_world();
+    let graph = MapGraph::nro_default();
+    let mut st = make_inworld_state(MAP_DHVT);
+    // Chọn 3 giải: Nhi đồng (0: 8,14,18), Siêu cấp 1 (1: 9,13,19), Ngoại hạng (4: 12,17,22,23)
+    let prof: DhvtProfile = serde_json::from_str(
+        r#"{"settings":{"tournament_type":4,"tournament_types":[4,0,1,1,9]}}"#,
+    )
+    .unwrap();
+    assert_eq!(prof.selected_types(), vec![0, 1, 4]);
+
+    let mut fsm = BotFsm::new(prof);
+    let mut pkts = Vec::new();
+
+    // 1. 13:05 VN -> khung Siêu cấp 1 (type=1): mở NPC 23 và chọn đúng giải Siêu cấp 1
+    let clk13 = WallClock { year: 2026, month: 12, day: 23, hour: 13, minute: 5, second: 0 };
+    fsm.tick_with_clock(&mut st, &world, &graph, clk13, 1_000, &mut pkts);
+    assert_eq!(fsm.fsm_state, "RegisterNpc23");
+    st.menu = Some(MenuState {
+        npc_id: NPC_GHI_DANH,
+        chat: String::new(),
+        options: vec!["Giải Nhi đồng (2 ngọc)".into(), "Giải Siêu cấp 1 (4 ngọc)".into(), "Giải Ngoại hạng (2000 vàng)".into()],
+        is_magic_tree: false,
+        use_cmd22: false,
+    });
+    pkts.clear();
+    fsm.tick_with_clock(&mut st, &world, &graph, clk13, 2_000, &mut pkts);
+    // Phải chọn option index 1 (Siêu cấp 1), không được chọn Ngoại hạng
+    assert!(
+        pkts.iter().any(|p| p.cmd == 32 && p.data.last() == Some(&1)),
+        "13:05 must pick Siêu cấp 1 (index 1)"
+    );
+
+    // Nếu đã vô địch Siêu cấp 1 hôm nay -> KHÔNG được khóa Nhi đồng (14:00) hay Ngoại hạng (17:00)!
+    fsm.on_server_text_with_clock("Bạn đã vô địch giải gần đây", &st, clk13, 2_500);
+    assert!(!fsm.is_all_selected_champion(&clk13.day_key()));
+    pkts.clear();
+    fsm.tick_with_clock(&mut st, &world, &graph, clk13, 3_000, &mut pkts);
+    assert_eq!(fsm.fsm_state, "WaitNextSlot");
+    assert!(fsm.status_text.contains("Nhi đồng") && fsm.status_text.contains("14:00"), "status={}", fsm.status_text);
+
+    // 2. 14:05 VN -> khung Nhi đồng (type=0): vẫn mở NPC 23 đăng ký bình thường!
+    let clk14 = WallClock { year: 2026, month: 12, day: 23, hour: 14, minute: 5, second: 0 };
+    st.menu = None;
+    pkts.clear();
+    fsm.tick_with_clock(&mut st, &world, &graph, clk14, 10_000, &mut pkts);
+    assert_eq!(fsm.fsm_state, "RegisterNpc23");
+    assert!(pkts.iter().any(|p| p.cmd == 33), "14:05 must still open NPC 23 for Nhi đồng");
+
+    // 3. Thiếu ngọc khi đăng ký giải tốn ngọc -> RegisterFailed sạch sẽ, không spam menu
+    assert_eq!(
+        classify_server_text("Bạn không đủ ngọc để đăng ký giải này", false, "HeroTest"),
+        DhvtTextSignal::RegisterFailed
+    );
+
+    // 4. Thông báo NPC 23 "[Bạn chỉ có thể tham gia giải Ngoại hạng và Siêu hạng]":
+    //    - Đang đăng ký Siêu cấp 1 (type=1) -> phải chặn RegisterFailed ngay!
+    //    - Đang đăng ký Ngoại hạng (type=4) -> KHÔNG được chặn (trả None để tiếp tục bấm Đăng kí)!
+    use crate::bot::rules::classify_server_text_for_type;
+    let eligible_msg = "Chào mừng tới ĐHVT |7|[Bạn chỉ có thể tham gia giải Ngoại hạng và Siêu hạng]";
+    assert_eq!(
+        classify_server_text_for_type(eligible_msg, false, "HeroTest", Some(1)),
+        DhvtTextSignal::RegisterFailed
+    );
+    assert_eq!(
+        classify_server_text_for_type(eligible_msg, false, "HeroTest", Some(4)),
+        DhvtTextSignal::None
+    );
+}

@@ -89,6 +89,10 @@ func New(st *store.Store, dataDir string, onChange func()) *Manager {
 		captchaGate:        newCaptchaGateState(),
 	}
 	m.swarm = desktop.NewSwarmDaemon(m.onSwarmSessionStopped, m.onSwarmCrash)
+	m.swarm.SetStderrHandler(func(line string) {
+		m.addLog("warn", "", "", "Swarm: "+line)
+		m.notifyUI()
+	})
 	cfg := st.GetSettings()
 	m.hub = socket.NewHub(cfg.SocketPort, socket.Handlers{
 		CanAcceptHello: m.canAcceptHello,
@@ -297,7 +301,7 @@ func (m *Manager) StartAccount(accountID string, headlessOverride *bool) error {
 	if role == model.RoleFeeder {
 		roleTxt = "Acc Kẹp"
 	}
-	m.addLog("info", accountID, acc.Username, fmt.Sprintf("Đã mở [%s] (%s · %s · %s)", modeTxt, sv.Name, model.TournamentName(cfg.TournamentType), roleTxt))
+	m.addLog("info", accountID, acc.Username, fmt.Sprintf("Đã mở [%s] (%s · %s · %s)", modeTxt, sv.Name, model.TournamentNamesText(cfg.SelectedTournamentTypes()), roleTxt))
 	if !headless && cfg.AutoArrangeWindows {
 		go func() {
 			time.Sleep(1200 * time.Millisecond)
@@ -384,7 +388,7 @@ func (m *Manager) StartBatch(headless bool) error {
 	if !headless {
 		mode = "Chạy Hiện C#"
 	}
-	m.addLog("ok", "", "", fmt.Sprintf("Bắt đầu chạy %d acc ĐHVT %s (%s · tối đa %d tab)", pendingTotal, model.TournamentName(cfg.TournamentType), mode, cfg.MaxTabs))
+	m.addLog("ok", "", "", fmt.Sprintf("Bắt đầu chạy %d acc ĐHVT %s (%s · tối đa %d tab)", pendingTotal, model.TournamentNamesText(cfg.SelectedTournamentTypes()), mode, cfg.MaxTabs))
 	m.wakeBatch()
 	m.notifyUI()
 	return nil

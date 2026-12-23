@@ -10,6 +10,12 @@ pub fn is_at_drop_threshold(cx: i16, cy: i16, tx: i16, ty: i16, map_h: i16, is_a
     (is_air && map_h > 48 && cy >= map_h - 48 && (cx - tx).abs() <= 96) || (cx == tx && cy == ty)
 }
 
+pub fn can_fast_tdlt_blink(st: &SessionState, now_ms: i64) -> bool {
+    st.has_item_time(ICON_TDLT_BUFF, now_ms)
+        && st.reset_point_count < 2
+        && (st.last_reset_point_ms == 0 || now_ms - st.last_reset_point_ms >= 8_000)
+}
+
 pub fn fast_nav_move_to(
     st: &mut SessionState,
     dst_x: i16,
@@ -19,10 +25,7 @@ pub fn fast_nav_move_to(
     now_ms: i64,
     out: &mut Vec<Packet>,
 ) -> bool {
-    let tdlt_ok = st.has_item_time(ICON_TDLT_BUFF, now_ms)
-        && st.reset_point_count < 2
-        && (st.last_reset_point_ms == 0 || now_ms - st.last_reset_point_ms >= 8_000);
-    if !tdlt_ok {
+    if !can_fast_tdlt_blink(st, now_ms) {
         return teleport_to_capped(st, dst_x, dst_y, snap_floor, max_hop_px, out);
     }
     let max_w = st.map_grid.as_ref().map(|g| (g.pxw() - 2).max(20)).unwrap_or(2000);
@@ -73,7 +76,7 @@ pub fn teleport_to_capped(
     max_hop_px: i16,
     out: &mut Vec<Packet>,
 ) -> bool {
-    let max_safe_hop: i16 = max_hop_px.clamp(36, 144);
+    let max_safe_hop: i16 = max_hop_px.clamp(24, 144);
     let max_w = st.map_grid.as_ref().map(|g| (g.pxw() - 2).max(20)).unwrap_or(2000);
     let max_h = st.map_grid.as_ref().map(|g| (g.pxh() - 2).max(20)).unwrap_or(1000);
     let tx = dst_x.clamp(2, max_w);
@@ -118,15 +121,17 @@ pub fn teleport_to_capped(
                     let ny = bfs_y
                         .clamp(st.cy.saturating_sub(max_safe_hop), st.cy.saturating_add(max_safe_hop))
                         .clamp(2, max_h);
-                    st.cdir = if nx >= st.cx { 1 } else { -1 };
-                    let y_changed = ny != st.cy;
-                    st.cx = nx;
-                    st.cy = ny;
-                    st.cx_send = nx;
-                    st.cy_send = ny;
-                    let on_air = grid.tile_type_at_pixel(&st.tile_types, nx, ny) == 0;
-                    out.push(tx::char_move(on_air, nx, if y_changed { Some(ny) } else { None }));
-                    return false;
+                    if (nx - st.cx).abs() > 2 || (ny - st.cy).abs() > 2 {
+                        st.cdir = if nx >= st.cx { 1 } else { -1 };
+                        let y_changed = ny != st.cy;
+                        st.cx = nx;
+                        st.cy = ny;
+                        st.cx_send = nx;
+                        st.cy_send = ny;
+                        let on_air = grid.tile_type_at_pixel(&st.tile_types, nx, ny) == 0;
+                        out.push(tx::char_move(on_air, nx, if y_changed { Some(ny) } else { None }));
+                        return false;
+                    }
                 }
             } else if adx > max_safe_hop || ady > max_safe_hop {
                 let cur_surface_y = grid.find_floor_y(&st.tile_types, st.cx, 24);

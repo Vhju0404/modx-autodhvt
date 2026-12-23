@@ -296,6 +296,10 @@ func (s *Store) MarkAccountDone(accountID string, charID int, charName, reason, 
 		if strings.TrimSpace(note) != "" {
 			s.Accounts[i].LastStatusNote = strings.TrimSpace(note)
 		}
+		tourLabel := model.TournamentNamesText(s.Settings.SelectedTournamentTypes())
+		if activeT, ok := model.ActiveTournamentForHour(s.Settings.SelectedTournamentTypes(), model.NowVietnam().Hour()); ok {
+			tourLabel = model.TournamentName(activeT)
+		}
 		s.History = append(s.History, model.DhvtHistoryRecord{
 			ID:             newID("dh"),
 			Timestamp:      model.NowMs(),
@@ -305,7 +309,7 @@ func (s *Store) MarkAccountDone(accountID string, charID int, charName, reason, 
 			CharID:         s.Accounts[i].CharID,
 			CharName:       s.Accounts[i].CharName,
 			Kind:           reason,
-			TournamentName: model.TournamentName(s.Settings.TournamentType),
+			TournamentName: tourLabel,
 			Wins:           s.Accounts[i].TotalWins,
 			Losses:         s.Accounts[i].TotalLosses,
 			Message:        strings.TrimSpace(note),

@@ -73,27 +73,47 @@ pub fn find_next_hop(
     if total == 0 || total > MAX_GRID_CELLS || types.len() < total {
         return None;
     }
-    let hop = max_hop_px.clamp(48, 200);
+    let hop = max_hop_px.clamp(24, 144);
     let dx = (dst_x - cur_x).abs();
     let dy = (dst_y - cur_y).abs();
     if dx <= 4 && dy <= 4 {
         return Some((dst_x, dst_y, true));
     }
     let is_axis_or_tiny = dx <= 16 || dy <= 16 || (dx <= 24 && dy <= 24);
+    let seg_block_top = dst_y >= cur_y;
     if is_axis_or_tiny
         && dx <= hop
         && dy <= hop
-        && is_segment_clear(grid, types, cur_x, cur_y, dst_x, dst_y, true)
+        && is_segment_clear(grid, types, cur_x, cur_y, dst_x, dst_y, seg_block_top)
     {
         return Some((dst_x, dst_y, true));
     }
-    bfs_hop(grid, types, cur_x, cur_y, dst_x, dst_y, hop, true)
-        .or_else(|| bfs_hop(grid, types, cur_x, cur_y, dst_x, dst_y, hop, false))
+    // Single cycle-free directed graph: SOLID_MASK always blocked; T_TOP is one-way jump-through
+    // (allowed ONLY when stepping UP dy==-1, never downward/sideways into underground dirt).
+    bfs_hop(grid, types, cur_x, cur_y, dst_x, dst_y, hop, false)
 }
 
 fn find_nearest_open(grid: &MapGrid, types: &[i32], gx: i32, gy: i32, block_top: bool) -> Option<(i32, i32)> {
     if !is_blocked_tile(grid, types, gx, gy, block_top) {
         return Some((gx, gy));
+    }
+    for ny in (0..gy).rev() {
+        if !is_blocked_tile(grid, types, gx, ny, block_top) {
+            return Some((gx, ny));
+        }
+    }
+    let tmw = grid.tmw as i32;
+    for dx in 1i32..=6 {
+        for nx in [gx - dx, gx + dx] {
+            if nx < 0 || nx >= tmw {
+                continue;
+            }
+            for ny in (0..=gy).rev() {
+                if !is_blocked_tile(grid, types, nx, ny, block_top) {
+                    return Some((nx, ny));
+                }
+            }
+        }
     }
     for r in 1i32..=3 {
         for dy in -r..=r {
@@ -129,8 +149,10 @@ fn bfs_hop(
     let goal_gx = ((dst_x as i32) / (TILE_SIZE as i32)).clamp(0, tmw - 1);
     let goal_gy = (((dst_y as i32) - 1).max(0) / (TILE_SIZE as i32)).clamp(0, tmh - 1);
 
-    let (sx, sy) = find_nearest_open(grid, types, start_gx, start_gy, block_top)?;
-    let (ex, ey) = find_nearest_open(grid, types, goal_gx, goal_gy, block_top)?;
+    let (sx, sy) = find_nearest_open(grid, types, start_gx, start_gy, true)
+        .or_else(|| find_nearest_open(grid, types, start_gx, start_gy, false))?;
+    let (ex, ey) = find_nearest_open(grid, types, goal_gx, goal_gy, true)
+        .or_else(|| find_nearest_open(grid, types, goal_gx, goal_gy, false))?;
 
     let total = (tmw as usize) * (tmh as usize);
     let start_idx = (sy as usize) * (tmw as usize) + (sx as usize);
@@ -142,7 +164,11 @@ fn bfs_hop(
     }
     // If standing inside a blocked border/wall cell (e.g. Map 65 right-edge spawn), step out into (sx, sy) first.
     if sx != start_gx || sy != start_gy {
-        let esc_x = ((sx as i16) * TILE_SIZE + 12).clamp(2, max_px_x);
+        let esc_x = if sx == start_gx {
+            cur_x.clamp(2, max_px_x)
+        } else {
+            ((sx as i16) * TILE_SIZE + 12).clamp(2, max_px_x)
+        };
         let esc_py = if (types[start_idx] & T_TOP) != 0 {
             (sy as i16) * TILE_SIZE
         } else {
@@ -177,7 +203,8 @@ fn bfs_hop(
             if parent[v] != usize::MAX {
                 continue;
             }
-            if is_blocked_tile(grid, types, vx, vy, block_top) {
+            let block_t_top_edge = block_top || dy != -1;
+            if is_blocked_tile(grid, types, vx, vy, block_t_top_edge) {
                 continue;
             }
             parent[v] = u;
@@ -245,6 +272,9 @@ fn bfs_hop(
         (cy_tile + 1) * TILE_SIZE
     };
     let ny = chosen_py.clamp(2, max_px_y);
+    if (nx - cur_x).abs() <= 2 && (ny - cur_y).abs() <= 2 {
+        return None;
+    }
     Some((nx, ny, false))
 }
 
@@ -302,5 +332,27 @@ mod tests {
         assert!(!done);
         assert_eq!(ny, 336, "must walk horizontally off cliff before dropping, got ({nx},{ny})");
         assert!(nx > 228, "must move right toward shaft, got ({nx},{ny})");
+    }
+
+    #[test]
+    fn bfs_never_emits_zero_hop_on_t_top_platform_and_jumps_up_only() {
+        let tmw = 20u16;
+        let tmh = 20u16;
+        let grid = MapGrid { tmw, tmh, maps: vec![0; (tmw * tmh) as usize] };
+        let mut types = vec![0i32; (tmw * tmh) as usize];
+        // One-way T_TOP bridge at row 12 (y=288), solid ground at row 19
+        for x in 0..tmw as usize {
+            types[19 * tmw as usize + x] = T_SOLIDGROUND | T_TOP;
+            if x >= 4 && x <= 16 {
+                types[12 * tmw as usize + x] = T_TOP;
+            }
+        }
+        // Standing on bridge (252, 288) going to (48, 456): must NEVER return zero-hop (252, 288)
+        let (nx, ny, _) = find_next_hop(&grid, &types, 252, 288, 48, 456, 72).expect("path around bridge");
+        assert!((nx - 252).abs() > 2 || (ny - 288).abs() > 2, "must not stall with zero-hop at ({nx},{ny})");
+        // Below bridge (252, 336) jumping up onto bridge (252, 264): allowed via dy==-1
+        let (ux, uy, _) = find_next_hop(&grid, &types, 252, 336, 252, 264, 72).expect("jump up through T_TOP");
+        assert_eq!(ux, 252);
+        assert!(uy < 336);
     }
 }

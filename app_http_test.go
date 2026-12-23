@@ -139,4 +139,27 @@ func TestHTTPBootstrapAccountsRolesAndProxies(t *testing.T) {
 	if rec7.Code != 200 || gotCfg.WindowWidth != 180 || gotCfg.WindowHeight != 120 {
 		t.Fatalf("settings/window_size failed status=%d got=%dx%d body=%s", rec7.Code, gotCfg.WindowWidth, gotCfg.WindowHeight, rec7.Body.String())
 	}
+
+	// 8. Verify multi-tournament save & bootstrap contract
+	gotCfg.TournamentTypes = []int{4, 1, 0, 1, 9}
+	saveBody, _ := json.Marshal(gotCfg)
+	req8 := httptest.NewRequest(http.MethodPost, "/api/settings/save", bytes.NewReader(saveBody))
+	rec8 := httptest.NewRecorder()
+	h.ServeHTTP(rec8, req8)
+	if rec8.Code != 200 {
+		t.Fatalf("settings/save multi-tournament failed status=%d body=%s", rec8.Code, rec8.Body.String())
+	}
+	req9 := httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil)
+	rec9 := httptest.NewRecorder()
+	h.ServeHTTP(rec9, req9)
+	var boot2 BootstrapPayload
+	if err := json.Unmarshal(rec9.Body.Bytes(), &boot2); err != nil {
+		t.Fatalf("decode bootstrap2: %v", err)
+	}
+	if len(boot2.Settings.TournamentTypes) != 3 || boot2.Settings.TournamentTypes[0] != 0 || boot2.Settings.TournamentTypes[1] != 1 || boot2.Settings.TournamentTypes[2] != 4 {
+		t.Fatalf("expected normalized [0 1 4], got %v", boot2.Settings.TournamentTypes)
+	}
+	if boot2.Summary.Schedule.TournamentName != "Nhi đồng, Siêu cấp 1, Ngoại hạng" {
+		t.Fatalf("expected multi-tournament name, got %q", boot2.Summary.Schedule.TournamentName)
+	}
 }

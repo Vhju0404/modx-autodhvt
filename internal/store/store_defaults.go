@@ -97,7 +97,8 @@ func NormalizeSettings(cfg model.Settings) model.Settings {
 	if cfg.MaxAccPerProxy < 1 || cfg.MaxAccPerProxy > 50 {
 		cfg.MaxAccPerProxy = def.MaxAccPerProxy
 	}
-	cfg.TournamentType = model.ClampTournamentType(cfg.TournamentType)
+	cfg.TournamentTypes = model.NormalizeTournamentTypes(cfg.TournamentTypes, cfg.TournamentType)
+	cfg.TournamentType = cfg.TournamentTypes[0]
 	cfg.AfterLossMode = model.NormalizeAfterLossMode(cfg.AfterLossMode)
 	cfg.SupportSkills = model.NormalizeSupportSkills(cfg.SupportSkills)
 	if cfg.WindowStartH < 0 || cfg.WindowStartH > 23 {

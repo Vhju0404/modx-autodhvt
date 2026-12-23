@@ -9,18 +9,38 @@ pub fn parse_tile_set(rd: &mut Reader<'_>, world: &Arc<SharedWorld>) -> io::Resu
     let n_tile = rd.read_u8()? as usize;
     let mut sets = Vec::with_capacity(n_tile);
     for _ in 0..n_tile {
+        if rd.remaining() == 0 {
+            // TeaMobi v250 sends nTile=37 with 36 complete sets (1670B); C# Controller.cs keeps sets 0..35.
+            break;
+        }
         let n_type = rd.read_u8()? as usize;
         let mut rules = Vec::with_capacity(n_type);
+        let mut complete = true;
         for _ in 0..n_type {
+            if rd.remaining() < 5 {
+                complete = false;
+                break;
+            }
             let mask = rd.read_i32()?;
             let n_idx = rd.read_u8()? as usize;
+            if rd.remaining() < n_idx {
+                complete = false;
+                break;
+            }
             let indices = rd.read_bytes(n_idx)?.to_vec();
             rules.push((mask, indices));
         }
-        sets.push(rules);
+        if !rules.is_empty() || complete {
+            sets.push(rules);
+        }
+        if !complete {
+            break;
+        }
     }
-    if let Ok(mut w) = world.tile_sets.write() {
-        w.sets = sets;
+    if !sets.is_empty() {
+        if let Ok(mut w) = world.tile_sets.write() {
+            w.sets = sets;
+        }
     }
     Ok(())
 }

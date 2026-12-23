@@ -359,7 +359,7 @@ namespace Mod.Core
             }
             if (!ActionGate.TryPass(ActionChannel.Move)) return false;
 
-            int effectiveHop = System.Math.Clamp(maxHopPx, 36, 120);
+            int effectiveHop = System.Math.Clamp(maxHopPx, 24, 120);
             if (IsTdltBlinkPaused(Environment.TickCount64))
                 effectiveHop = System.Math.Min(effectiveHop, 64);
             int MaxSafeHopPx = effectiveHop;
@@ -381,13 +381,16 @@ namespace Mod.Core
                 if (!bfsReached)
                 {
                     (int nxBfs, int nyBfs, _) = ComputeClampedHop(me.cx, me.cy, bfsX, bfsY, MaxSafeHopPx, maxW, maxH);
-                    me.cdir = nxBfs >= me.cx ? 1 : -1;
-                    me.cx = nxBfs;
-                    me.cy = nyBfs;
-                    me.statusMe = 1;
-                    SuspendPhysicsFor(260L);
-                    Service.gI().charMove();
-                    return false;
+                    if (System.Math.Abs(nxBfs - me.cx) > 2 || System.Math.Abs(nyBfs - me.cy) > 2)
+                    {
+                        me.cdir = nxBfs >= me.cx ? 1 : -1;
+                        me.cx = nxBfs;
+                        me.cy = nyBfs;
+                        me.statusMe = 1;
+                        SuspendPhysicsFor(260L);
+                        Service.gI().charMove();
+                        return false;
+                    }
                 }
             }
             else if (adx > MaxSafeHopPx || ady > MaxSafeHopPx)

@@ -314,6 +314,12 @@ fn dispatch_inner(
             let _info = rd.read_utf().unwrap_or_default();
             st.pending_drop_confirm = Some((item_action, where_loc, index));
         }
+        122 => {
+            let secs = rd.read_i16()?;
+            if secs > 0 {
+                st.login_delay_secs = Some(secs.min(180) as u64);
+            }
+        }
         125 => {
             let fusion = rd.read_i8()?;
             let cid = rd.read_i32()?;
@@ -402,6 +408,9 @@ fn dispatch_inner(
             let mut opts = Vec::with_capacity(n);
             for _ in 0..n {
                 opts.push(rd.read_utf()?);
+            }
+            if !chat.is_empty() {
+                st.pending_info_queue.push(chat.clone());
             }
             st.menu = Some(MenuState {
                 npc_id,
